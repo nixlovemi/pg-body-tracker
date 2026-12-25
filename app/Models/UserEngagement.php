@@ -6,12 +6,12 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * Keeps engagement delivery history and user preferences.
+ * Keeps engagement transport acceptance history, pending state and user preferences.
  *
  * Notes about dispatch tracking fields:
- * - `last_sent_type` is a lightweight classifier for the latest engagement dispatch
+ * - `last_sent_type` is a lightweight classifier for the latest digest accepted by the transport
  *   (for example: `digest`). It exists mostly for auditability and future segmentation.
- * - `last_payload` stores the last generated digest payload for inspection/debug.
+ * - `last_payload` stores the last digest payload accepted by the transport for inspection/debug.
  * - `trigger_state` stores per-alert-type timestamps used by cooldown rules.
  */
 class UserEngagement extends Model
@@ -39,6 +39,7 @@ class UserEngagement extends Model
 
     protected $casts = [
         'last_sent_at' => 'datetime',
+        'pending_digest_at' => 'datetime',
         'last_payload' => 'array',
         'trigger_state' => 'array',
         'alert_preferences' => 'array',

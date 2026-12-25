@@ -59,6 +59,35 @@ class EngagementEndpointTest extends TestCase
         $this->assertDatabaseCount('user_engagements', 0);
     }
 
+    public function testDispatchEndpointRejectsAnInvalidTarget(): void
+    {
+        Queue::fake();
+        $this->setEngagementEndpointToken('endpoint-secret');
+
+        $this->postJson(route('app.engagement.dispatch'), ['user_id' => 'invalid'], [
+            'X-Engagement-Key' => 'endpoint-secret',
+        ])->assertUnprocessable();
+
+        Queue::assertNothingPushed();
+    }
+
+    public function testDispatchEndpointReportsQueueFailureWithoutExposingDetails(): void
+    {
+        $this->setEngagementEndpointToken('endpoint-secret');
+        config(['queue.connections.database.table' => 'missing_engagement_queue_table']);
+        User::factory()->create([
+            'role' => User::ROLE_MANAGER,
+            'active' => true,
+            'last_login_at' => now()->subDays(10),
+        ]);
+
+        $this->postJson(route('app.engagement.dispatch'), [], [
+            'X-Engagement-Key' => 'endpoint-secret',
+        ])->assertStatus(500)->assertExactJson(['message' => 'Engagement dispatch failed.']);
+
+        $this->assertDatabaseCount('user_engagements', 0);
+    }
+
     public function testUnsubscribeEndpointDisablesEngagementEmailsWithValidSignedUrl()
     {
         $user = User::factory()->create();

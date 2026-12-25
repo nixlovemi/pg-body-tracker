@@ -21,11 +21,14 @@ class Engagement extends Controller
         }
 
         $options = [];
-        if ($request->filled('user_id')) {
+        if ($request->has('user_id')) {
+            $request->validate(['user_id' => 'required|integer|min:1']);
             $options['--' . DispatchEngagementDigest::OPTION_USER_ID] = (int) $request->input('user_id');
         }
 
-        Artisan::call(DispatchEngagementDigest::COMMAND_NAME, $options);
+        if (Artisan::call(DispatchEngagementDigest::COMMAND_NAME, $options) !== 0) {
+            return response()->json(['message' => 'Engagement dispatch failed.'], 500);
+        }
 
         return response()->json([
             'message' => 'Engagement dispatch finished.',

@@ -33,23 +33,14 @@ if (isset($args['help'])) {
 }
 
 $options = [];
-$userId = null;
-if (isset($args[DispatchEngagementDigest::OPTION_USER_ID]) && $args[DispatchEngagementDigest::OPTION_USER_ID] !== false && $args[DispatchEngagementDigest::OPTION_USER_ID] !== '') {
-    if (!ctype_digit((string) $args[DispatchEngagementDigest::OPTION_USER_ID]) || (int) $args[DispatchEngagementDigest::OPTION_USER_ID] <= 0) {
-        fwrite(STDERR, "Invalid value for --user_id. Use a positive integer.\n");
+$userOptions = array_intersect_key($args, array_flip([DispatchEngagementDigest::OPTION_USER_ID, 'user-id']));
+if ($userOptions) {
+    $userId = reset($userOptions);
+    if (count($userOptions) !== 1 || !is_string($userId) || !ctype_digit($userId) || (int) $userId <= 0) {
+        fwrite(STDERR, "Provide one positive integer with --user_id or --user-id.\n");
         exit(1);
     }
-    $userId = (int) $args[DispatchEngagementDigest::OPTION_USER_ID];
-} elseif (isset($args['user-id']) && $args['user-id'] !== false && $args['user-id'] !== '') {
-    if (!ctype_digit((string) $args['user-id']) || (int) $args['user-id'] <= 0) {
-        fwrite(STDERR, "Invalid value for --user-id. Use a positive integer.\n");
-        exit(1);
-    }
-    $userId = (int) $args['user-id'];
-}
-
-if ($userId !== null) {
-    $options['--' . DispatchEngagementDigest::OPTION_USER_ID] = $userId;
+    $options['--' . DispatchEngagementDigest::OPTION_USER_ID] = (int) $userId;
 }
 if (isset($args[DispatchEngagementDigest::OPTION_DRY_RUN])) {
     $options['--' . DispatchEngagementDigest::OPTION_DRY_RUN] = true;

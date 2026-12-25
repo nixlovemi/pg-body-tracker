@@ -11,6 +11,8 @@
 
 Tornar rotina, fila e recuperação reproduzíveis em produção sem depender de conhecimento tácito.
 
+**PGBT-001 (engajamento).** O consumidor CLI da fila `emails`, as reservas por usuário e o cooldown após aceitação SMTP estão implementados. A ativação controlada e a confirmação do piloto permanecem pendentes. [Runbook de produção](../operations/pgbt-001-engagement.md).
+
 ## Arquivos e componentes
 
 `app/Console/Kernel.php`, `app/Console/Commands/*`, `scripts/*`, `config/queue.php`, arquivos de deploy.
