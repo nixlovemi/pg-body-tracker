@@ -2,38 +2,55 @@
 
 namespace App\Jobs;
 
-use App\Mail\EngagementDigest;
-use App\Models\User;
+use App\Services\Engagement\EngagementDigestDelivery;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
-use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Log;
+use RuntimeException;
+use Throwable;
 
 class SendEngagementDigestEmailJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    public function __construct(
-        public int $userId,
-        public array $payload,
-    ) {
+    public const CONNECTION = 'database';
+    public const QUEUE = 'emails';
+
+    // Older serialized jobs have no reservation token.
+    public ?string $digestToken = null;
+
+    public function __construct(public int $userId, public array $payload, ?string $digestToken = null)
+    {
+        $this->digestToken = $digestToken;
     }
 
-    /**
-     * Execute the job.
-     *
-     * @return void
-     */
-    public function handle()
+    public function handle(EngagementDigestDelivery $delivery): void
     {
-        $user = User::find($this->userId);
-        if (!$user || empty($user->email)) {
-            return;
+        try {
+            $outcome = $delivery->process($this);
+        } catch (Throwable $error) {
+            Log::warning('engagement.digest.attempt_failed', [
+                'digest' => $this->digestToken,
+                'attempt' => $this->attempts(),
+                'error_class' => get_class($error),
+            ]);
+            // SMTP replies and database exceptions may contain personal data.
+            throw new RuntimeException('Engagement digest attempt failed.');
         }
 
-        Mail::to($user->email)
-            ->send(new EngagementDigest($user, $this->payload));
+        Log::info('engagement.digest.' . $outcome, ['digest' => $this->digestToken]);
+    }
+
+    public function failed(Throwable $exception): void
+    {
+        Log::warning('engagement.digest.failed', ['digest' => $this->digestToken]);
+        try {
+            app(EngagementDigestDelivery::class)->releaseReservation($this);
+        } catch (Throwable $error) {
+            Log::error('engagement.digest.release_failed', ['digest' => $this->digestToken]);
+        }
     }
 }

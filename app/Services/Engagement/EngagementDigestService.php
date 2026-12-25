@@ -8,62 +8,123 @@ use App\Models\Client;
 use App\Models\User;
 use App\Models\UserEngagement;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Str;
+use LogicException;
 
 class EngagementDigestService
 {
     public function dispatchDueUsers(?int $forcedUserId = null, bool $dryRun = false): array
     {
-        $usersQuery = User::query()
-            ->where('active', true)
-            ->whereIn('role', [User::ROLE_MANAGER, User::ROLE_ROOT]);
-
-        if ($forcedUserId) {
-            $usersQuery->where('id', $forcedUserId);
-        }
-
         $totals = [
             'users_scanned' => 0,
-            'emails_dispatched' => 0,
+            'emails_queued' => 0,
             'would_dispatch' => 0,
             'users_skipped' => 0,
         ];
 
-        foreach ($usersQuery->get() as $user) {
+        if (!config('engagement.dispatch_enabled')) {
+            return $totals;
+        }
+
+        $users = User::query()->where('active', true)
+            ->whereIn('role', [User::ROLE_MANAGER, User::ROLE_ROOT]);
+
+        if ($forcedUserId !== null) {
+            $users->whereKey($forcedUserId);
+        }
+        $pilotUserId = config('engagement.pilot_user_id');
+        if ($pilotUserId !== null && $pilotUserId !== '') {
+            $users->whereKey((int) $pilotUserId);
+        }
+
+        foreach ($users->lazyById() as $user) {
             $totals['users_scanned']++;
 
-            $payload = $this->buildDigestPayload($user);
-            if (empty($payload['reasons'])) {
-                $totals['users_skipped']++;
-                continue;
-            }
-
-            $engagement = UserEngagement::query()->where('user_id', $user->id)->first();
-            if (!$engagement && !$dryRun) {
-                $engagement = UserEngagement::create(['user_id' => $user->id]);
-            }
-            if (!$engagement) {
-                $engagement = new UserEngagement(['user_id' => $user->id]);
-            }
-
-            if (!$this->canSendNow($engagement, $payload)) {
-                $totals['users_skipped']++;
-                continue;
-            }
-
-            $totals['would_dispatch']++;
-
             if ($dryRun) {
-                continue;
+                $engagement = $user->engagement ?? new UserEngagement();
+                $due = $this->duePayload($user, $engagement) !== null;
+            } else {
+                $token = $this->enqueueForUser($user->id);
+                $due = $token !== null;
+                if ($due) {
+                    $totals['emails_queued']++;
+                    Log::info('engagement.digest.queued', ['digest' => $token]);
+                }
             }
 
-            SendEngagementDigestEmailJob::dispatch($user->id, $payload)
-                ->onQueue('emails');
-
-            $this->markDispatched($engagement, $payload);
-            $totals['emails_dispatched']++;
+            if (!$due) {
+                $totals['users_skipped']++;
+            } elseif ($dryRun) {
+                $totals['would_dispatch']++;
+            }
         }
 
         return $totals;
+    }
+
+    private function enqueueForUser(int $userId): ?string
+    {
+        $queueConfig = config('queue.connections.' . SendEngagementDigestEmailJob::CONNECTION);
+        if (($queueConfig['connection'] ?? DB::getDefaultConnection()) !== DB::getDefaultConnection()
+            || ($queueConfig['driver'] ?? null) !== 'database') {
+            throw new LogicException('Engagement queue and state must share the application database connection.');
+        }
+
+        return DB::transaction(function () use ($userId) {
+            $user = User::query()->lockForUpdate()->find($userId);
+            if (!$user) {
+                return null;
+            }
+            $engagement = UserEngagement::query()->where('user_id', $userId)->lockForUpdate()->first()
+                ?? new UserEngagement(['user_id' => $userId]);
+            $payload = $this->duePayload($user, $engagement);
+            if ($payload === null) {
+                return null;
+            }
+
+            $token = (string) Str::uuid();
+            $engagement->pending_digest_token = $token;
+            $engagement->pending_digest_at = now();
+            $engagement->save();
+
+            $job = (new SendEngagementDigestEmailJob($userId, $payload, $token))
+                ->onConnection(SendEngagementDigestEmailJob::CONNECTION)
+                ->onQueue(SendEngagementDigestEmailJob::QUEUE)
+                ->beforeCommit();
+            Queue::connection(SendEngagementDigestEmailJob::CONNECTION)->pushOn(SendEngagementDigestEmailJob::QUEUE, $job);
+
+            return $token;
+        }, 3);
+    }
+
+    private function duePayload(User $user, UserEngagement $engagement): ?array
+    {
+        if (!$this->isEligible($user) || $engagement->opt_out
+            || ($engagement->pending_digest_token && !$this->pendingDigestExpired($engagement))) {
+            return null;
+        }
+
+        $payload = $this->buildDigestPayload($user->setRelation('engagement', $engagement));
+
+        return $payload['reasons'] && $this->canSendNow($engagement, $payload) ? $payload : null;
+    }
+
+    public function isEligible(User $user): bool
+    {
+        $pilotUserId = config('engagement.pilot_user_id');
+
+        return $user->active && !empty($user->email)
+            && in_array($user->role, [User::ROLE_MANAGER, User::ROLE_ROOT], true)
+            && ($pilotUserId === null || $pilotUserId === '' || $user->id === (int) $pilotUserId);
+    }
+
+    public function pendingDigestExpired(UserEngagement $engagement): bool
+    {
+        return !$engagement->pending_digest_at
+            || $engagement->pending_digest_at->lte(now()->subMinutes(config('engagement.job_max_age_minutes')));
     }
 
     public function buildDigestPayload(User $user): array
@@ -239,7 +300,7 @@ class EngagementDigestService
         return $engagement->getMergedAlertPreferences();
     }
 
-    private function canSendNow(UserEngagement $engagement, array $payload): bool
+    public function canSendNow(UserEngagement $engagement, array $payload): bool
     {
         if ($engagement->opt_out) {
             return false;
@@ -265,25 +326,5 @@ class EngagementDigestService
         }
 
         return true;
-    }
-
-    private function markDispatched(UserEngagement $engagement, array $payload): void
-    {
-        $state = $engagement->trigger_state ?? [];
-        $now = now()->format('Y-m-d H:i:s');
-
-        foreach ($payload['reasons'] as $reason) {
-            $type = $reason['type'] ?? null;
-            if (!$type) {
-                continue;
-            }
-            $state[$type] = $now;
-        }
-
-        $engagement->last_sent_at = $now;
-        $engagement->last_sent_type = UserEngagement::SENT_TYPE_DIGEST; // See UserEngagement model doc for the field purpose.
-        $engagement->last_payload = $payload;
-        $engagement->trigger_state = $state;
-        $engagement->save();
     }
 }

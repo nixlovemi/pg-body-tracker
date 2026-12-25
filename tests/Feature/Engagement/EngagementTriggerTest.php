@@ -18,7 +18,7 @@ class EngagementTriggerTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function testDispatchCommandQueuesDigestJobAndStoresState()
+    public function testDispatchCommandQueuesDigestJobWithoutStartingCooldown()
     {
         Queue::fake();
 
@@ -38,9 +38,11 @@ class EngagementTriggerTest extends TestCase
         $this->assertDatabaseCount('user_engagements', 1);
 
         $engagement = UserEngagement::query()->first();
-        $this->assertNotNull($engagement?->last_sent_at);
-        $this->assertEquals('digest', $engagement?->last_sent_type);
-        $this->assertNotEmpty($engagement?->last_payload);
+        $this->assertNotNull($engagement->pending_digest_token);
+        $this->assertNull($engagement->last_sent_at);
+        $this->assertNull($engagement->last_sent_type);
+        $this->assertNull($engagement->last_payload);
+        $this->assertNull($engagement->trigger_state);
     }
 
     public function testDispatchCommandSkipsDisabledAlertPreferences()
@@ -93,7 +95,7 @@ class EngagementTriggerTest extends TestCase
         $this->assertDatabaseCount('user_engagements', 0);
     }
 
-    public function testDispatchStoresAbVariantInLastPayloadMeta()
+    public function testDispatchIncludesAbVariantInQueuedPayload()
     {
         Queue::fake();
 
@@ -106,11 +108,9 @@ class EngagementTriggerTest extends TestCase
 
         $this->artisan('engagement:dispatch')->assertSuccessful();
 
-        $engagement = UserEngagement::query()->first();
-        $variant = data_get($engagement?->last_payload, 'meta.ab_variant');
-
-        $this->assertNotNull($variant);
-        $this->assertContains($variant, ['a', 'b']);
+        Queue::assertPushed(SendEngagementDigestEmailJob::class, function ($job) {
+            return in_array($job->payload['meta']['ab_variant'], ['a', 'b'], true);
+        });
     }
 
     public function testDispatchSkipsRevaluationNearReasonForFreePlanUsers(): void
