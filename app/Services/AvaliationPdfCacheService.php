@@ -8,6 +8,7 @@ use App\Presenters\AvaliationReportPresenter;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use RuntimeException;
 
 class AvaliationPdfCacheService
 {
@@ -50,10 +51,6 @@ class AvaliationPdfCacheService
             $cache->file_size = strlen($pdfBinary);
             $cache->generated_at = now();
             $cache->save();
-
-            $this->cleanupOldVersions($avaliation->id);
-
-            return $cache;
         } catch (\Throwable $e) {
             Log::debug('Failed to cache PDF', [
                 'avaliationId' => $avaliation->id,
@@ -63,6 +60,18 @@ class AvaliationPdfCacheService
 
             return null;
         }
+
+        try {
+            $this->cleanupOldVersions($avaliation->id);
+        } catch (\Throwable $e) {
+            Log::warning('Failed to clean up old PDF cache versions', [
+                'avaliationId' => $avaliation->id,
+                'cacheId' => $cache->id,
+                'exception' => $e,
+            ]);
+        }
+
+        return $cache;
     }
 
     public function buildSnapshotHash(
@@ -206,12 +215,14 @@ class AvaliationPdfCacheService
             ->where('status', self::STATUS_READY)
             ->orderByDesc('generated_at')
             ->orderByDesc('id')
-            ->skip(self::MAX_VERSIONS_PER_AVALIATION)
-            ->get();
+            ->get(['id', 'storage_path'])
+            ->skip(self::MAX_VERSIONS_PER_AVALIATION);
 
+        $disk = Storage::disk(self::STORAGE_DISK);
         foreach ($oldItems as $item) {
-            if (!empty($item->storage_path)) {
-                Storage::disk(self::STORAGE_DISK)->delete($item->storage_path);
+            $path = $item->storage_path;
+            if (!empty($path) && !$disk->delete($path) && $disk->exists($path)) {
+                throw new RuntimeException("Could not delete PDF cache file for cache ID {$item->id}.");
             }
             $item->delete();
         }
