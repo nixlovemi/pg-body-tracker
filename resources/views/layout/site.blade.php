@@ -198,6 +198,7 @@
                     </div>
                 </div>
             </div>
+            @include('layout.partials.deploy-tag', ['releaseClass' => 'small text-center text-white pb-3'])
         </footer>
         <!-- ======== footer end ======== -->
 

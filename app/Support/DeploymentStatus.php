@@ -42,14 +42,42 @@ final class DeploymentStatus
     // bootstrapping from this reader; status reflects the completed release receipt.
     public static function read(string $root, string $app, string $token): ?array
     {
-        if ($root === '/' || $app === '/' || realpath($app) !== $app
-            || $root === $app || str_starts_with($root, $app.'/') || str_starts_with($app, $root.'/')
-            || !preg_match('/\A[a-f0-9]{64}\z/D', $token)) return null;
+        if (!self::separateRoots($root, $app) || !preg_match('/\A[a-f0-9]{64}\z/D', $token)) return null;
         $root = self::directory($root);
         $control = self::directory($root.'/control');
         $expected = self::file($control.'/status-token', 65);
         if (!preg_match('/\A[a-f0-9]{64}\n\z/D', $expected) || !hash_equals($expected, $token."\n")) return null;
 
+        return self::readConfirmedState($root, $app, $control);
+    }
+
+    /**
+     * Public presentation of the confirmed release tag only. Never require or
+     * expose the status token, private paths, hashes, or any lifecycle metadata.
+     * Unconfigured/legacy installations, in-flight releases and invalid private
+     * state do not show a misleading version or break the page.
+     */
+    public static function publishedTag($root, string $app): ?string
+    {
+        if (!is_string($root) || $root === '' || !self::separateRoots($root, $app)) return null;
+        try {
+            $root = self::directory($root);
+            $control = self::directory($root.'/control');
+            $status = self::readConfirmedState($root, $app, $control);
+            return $status['ready'] === true ? $status['tag'] : null;
+        } catch (\Throwable $ignored) {
+            return null;
+        }
+    }
+
+    private static function separateRoots(string $root, string $app): bool
+    {
+        return $root !== '/' && $app !== '/' && realpath($app) === $app
+            && $root !== $app && !str_starts_with($root, $app.'/') && !str_starts_with($app, $root.'/');
+    }
+
+    private static function readConfirmedState(string $root, string $app, string $control): array
+    {
         $state = self::directory($root.'/state');
         $path = $state.'/deploy.lock';
         self::fileStat($path);

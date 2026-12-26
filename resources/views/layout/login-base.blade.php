@@ -38,6 +38,8 @@ View variables:
                                     @include('layout.partials.alert-return-messages')
 
                                     @yield('LOGIN_BASE_CONTENT')
+
+                                    @include('layout.partials.deploy-tag', ['releaseClass' => 'small text-center text-muted mt-3'])
                                 </div>
                             </div>
                         </div>
