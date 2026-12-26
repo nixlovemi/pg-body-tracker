@@ -380,6 +380,56 @@ class PackageTest(unittest.TestCase):
         r=subprocess.run([php,"-d","disable_functions=proc_open",str(fixture),str(root)],capture_output=True,text=True)
         self.assertEqual(0,r.returncode,r.stdout+r.stderr)
 
+    def test_real_launcher_disabled_and_watchdog_fail_closed(self):
+        php=shutil.which("php")
+        if not php:
+            if os.environ.get("REQUIRE_REAL_PHP")=="1": self.fail("PHP CLI required")
+            self.skipTest("PHP CLI unavailable")
+        root=self.root.parent/"driver"
+        root.mkdir(mode=0o700)
+        app=root/"app"; private=root/"private"
+        app.mkdir(mode=0o700); private.mkdir(mode=0o700)
+        state=private/"state"; control=private/"control"
+        state.mkdir(mode=0o700); control.mkdir(mode=0o700)
+        deploy=Path(__file__).resolve().parents[1]/"deploy"
+        for f in deploy.iterdir():
+            if f.is_file(): shutil.copyfile(f, control/f.name)
+        def put(p,v):
+            p.write_text(v); p.chmod(0o600)
+        put(state/"deploy.lock",""); put(state/"application.lock","")
+        shim=root/"php"
+        shim.write_text('#!/bin/bash\nexec "'+php+'" -d disable_functions=proc_open "$@"\n')
+        shim.chmod(0o700)
+        rid="12345678-1234-4123-8123-123456789abc"
+        ledger={"schema":1,"highest_sequence":1,"request_id":rid,"status":"prepared",
+                "manifest_sha256":"a"*64,"commit":"b"*40}
+        put(state/"request-ledger.json",json.dumps(ledger))
+        def run(action,code):
+            r=subprocess.run(["bash",str(control/"execute-release.sh"),action,str(app),str(private),str(shim)],
+                             capture_output=True,text=True)
+            self.assertEqual(code,r.returncode,r.stdout+r.stderr)
+            return r
+        self.assertFalse(json.loads(run("status",0).stdout)["ready"])
+        run("apply",1)
+        self.assertFalse((app/".pgbt-maintenance").exists())
+        put(control/"execute.enabled","supervised-release-v1\n")
+        run("apply",1)
+        self.assertFalse((state/"application.pause").exists())
+        with (state/"application.lock").open("rb") as lock:
+            fcntl.flock(lock,fcntl.LOCK_SH)
+            run("apply",1)
+        life={"schema":1,"request_id":rid,"commit":ledger["commit"],"manifest_sha256":ledger["manifest_sha256"],
+              "phase":"migration_started","database_boundary_crossed":True,"admission_confirmed_closed":True,"published_tag":None}
+        put(state/("lifecycle-"+rid+".json"),json.dumps(life))
+        run("watchdog",0)
+        self.assertEqual("deployment-maintenance\n",(app/".pgbt-maintenance").read_text())
+        self.assertEqual("deployment-paused\n",(state/"application.pause").read_text())
+        self.assertEqual("failed_after_migration",json.loads((state/("lifecycle-"+rid+".json")).read_text())["phase"])
+        run("watchdog",0)
+        direct=subprocess.run([str(shim),str(control/"server-release-step.php"),"status",str(app),str(private)],
+                              capture_output=True,text=True)
+        self.assertNotEqual(0,direct.returncode)
+
     def test_php_integrated_release_rehearsal(self):
         php=shutil.which("php")
         if not php:

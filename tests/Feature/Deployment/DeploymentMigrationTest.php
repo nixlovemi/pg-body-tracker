@@ -12,9 +12,24 @@ require_once dirname(__DIR__,3).'/scripts/deploy/runtime-validation.php';
 require_once dirname(__DIR__,3).'/scripts/deploy/request-validation.php';
 require_once dirname(__DIR__,3).'/scripts/deploy/migration-gate.php';
 require_once dirname(__DIR__,3).'/scripts/deploy/laravel-lifecycle.php';
+require_once dirname(__DIR__,3).'/scripts/deploy/server-adapter.php';
 
 class DeploymentMigrationTest extends TestCase
 {
+    public function testServerAdapterBindsDatabaseAndMigrationPaths(): void
+    {
+        $this->assertTrue(app()->environment('testing'));
+        $identity=\deploymentDbIdentity(DB::connection()->getPdo());
+        $this->assertSame(DB::connection()->getPdo(),\deploymentConnection(app(),'testing',$identity));
+        $target=[];
+        foreach (glob(database_path('migrations/*.php')) as $file) $target[basename($file,'.php')]=hash_file('sha256',$file);
+        ksort($target,SORT_STRING);
+        \deploymentAssertMigrationFiles(app(),$target);
+        \deploymentInternalHealth(app());
+        $this->expectException(\RuntimeException::class);
+        \deploymentConnection(app(),'testing',str_repeat('0',64));
+    }
+
     public function testApprovedCommandAppliesPendingMigrationOnDisposableCiDatabase(): void
     {
         // Never run this DDL against a non-test database.

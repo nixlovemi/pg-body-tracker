@@ -10,6 +10,10 @@ function rehearsalLock(string $p) {
     return $h;
 }
 function verifiedFixtureOverlay(string $private,string $app,array $ledger,array $policy): array {
+    return verifiedOverlay($private,$app,$ledger,$policy,false);
+}
+function verifiedOverlay(string $private,string $app,array $ledger,array $policy,bool $production): array {
+    if ($ledger['status']!==($production?'prepared':'prepared_local')) bad();
     $control=privateDir($private.'/control');
     $staging=privateDir($private.'/staging');
     $prepared=privateDir($staging.'/verified-'.$ledger['request_id']);
@@ -18,7 +22,7 @@ function verifiedFixtureOverlay(string $private,string $app,array $ledger,array 
     foreach ([$key,$prepared.'/request.json',$prepared.'/request.sig',$prepared.'/manifest.json'] as $p) strictPrivateFile($p);
     $r=authenticatedRequest(boundedRegular($prepared.'/request.json',MAX_REQUEST_BYTES),
         boundedRegular($prepared.'/request.sig',MAX_SIGNATURE_BYTES),boundedRegular($key,8192),time());
-    if (!str_starts_with($r['tag'],'fixture-') || $r['request_id']!==$ledger['request_id']
+    if (str_starts_with($r['tag'],'fixture-')===$production || $r['request_id']!==$ledger['request_id']
         || $r['sequence']!==$ledger['highest_sequence'] || $r['commit']!==$ledger['commit']
         || $r['manifest_sha256']!==$ledger['manifest_sha256']) bad();
     [, $files]=validateManifest(boundedRegular($prepared.'/manifest.json',MAX_MANIFEST),$r,$policy);
@@ -26,9 +30,16 @@ function verifiedFixtureOverlay(string $private,string $app,array $ledger,array 
     $review=$control.'/bootstrap-review.json';
     if (txStat($prior)!==false) {
         strictPrivateFile($prior);
-        if (txStat($review)!==false) bad();
+        if (!$production && txStat($review)!==false) bad();
+        if ($production) {
+            $receipt=$private.'/state/current-release.json';
+            strictPrivateFile($receipt);
+            $previous=json_decode(boundedRegular($receipt,4096),true,16,JSON_THROW_ON_ERROR);
+            if (!is_array($previous) || !isSha($previous['manifest_sha256']??null)
+                || !hash_equals($previous['manifest_sha256'],hash_file('sha256',$prior))) bad();
+        }
         $review=null;
-    } else { $prior=null; strictPrivateFile($review); }
+    } else { if ($production && txStat($private.'/state/current-release.json')!==false) bad(); $prior=null; strictPrivateFile($review); }
     $approval=$control.'/overlay-approval.json';
     $replan=static function() use ($app,$stage,$prepared,$r,$policy,$prior,$review,$approval): array {
         $p=buildOverlayPlan($app,$stage,$prepared.'/manifest.json',$r['manifest_sha256'],$r['commit'],$policy,$prior,$review);
