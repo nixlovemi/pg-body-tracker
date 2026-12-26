@@ -8,13 +8,21 @@ Não pressupor ausência de usuários. Executar durante janela curta acordada.
 
 ## A. Proteções, antes de registrar o workflow
 
-- Confirmar o ambiente GitHub `production` com aprovação humana (revisor
-  independente disponível, impedir autoaprovação e bypass), limitado a main.
-  Proteger main com CI/revisão e sem force push; impedir edição/remoção de tags
-  de release. Para `deploy-requests/production`, permitir o avanço não-force
-  pelo job autorizado, impedir remoção/force push e alterações não autorizadas.
-  Verificar que as regras não bloqueiam o avanço do próprio job. Se a conta
-  não comportar essas proteções, parar e revisar a arquitetura; não contornar.
+- Configuração observada no painel em 26/12/2026: environment `production`
+  com required reviewer nixlovemi, bypass administrativo desabilitado e
+  somente main permitida. Como o operador é mantenedor único, autoaprovação
+  permanece permitida: exige ação humana, mas não segregação de funções.
+  Main exige PR, os quatro checks GitHub Actions, branch atualizada,
+  resolução de conversas e sem bypass, force push ou exclusão; revisão
+  independente de PR não é obrigatória. Ruleset ativo para todas as tags
+  impede updates/deletions/force push e permite criação. Ruleset ativo
+  para `deploy-requests/production` impede exclusão e force push, permite
+  criação e avanços fast-forward; sem bypass. A identidade GITHUB_TOKEN
+  do workflow não tem exclusividade de avanço nessa regra: autoridade
+  de aplicação depende da assinatura do pedido, sequência e aprovações
+  privadas; outro escritor autorizado pode causar bloqueio operacional
+  ao avançar a ref sem assinatura. Não afrouxar as proteções para resolver
+  uma falha; verificar o avanço pelo job real supervisionado.
 - Verificar os pins de Actions do candidato e revisar explicitamente o diff.
   Manter `PGBT_DEPLOY_PUBLICATION_ENABLED` ausente. Não armar o servidor.
 - Criar a chave RSA dedicada (3072–8192 bits) e token 64 hex aleatório em
