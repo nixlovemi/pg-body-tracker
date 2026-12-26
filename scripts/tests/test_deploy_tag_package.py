@@ -2,6 +2,9 @@
 import importlib.util
 import json
 import hashlib
+import fcntl
+import io
+import time
 import os
 import shutil
 from pathlib import Path
@@ -255,6 +258,172 @@ class PackageTest(unittest.TestCase):
     def test_output_inside_checkout_rejected(self):
         with self.assertRaises(ValueError):
             self.make(out=self.root / "out")
+
+
+    def fixture_signing_key(self):
+        base = self.root.parent
+        key = base / "synthetic-signing.pem"
+        pub = base / "synthetic-public.pem"
+        if not key.exists():
+            subprocess.run(["openssl","genpkey","-algorithm","RSA","-pkeyopt","rsa_keygen_bits:3072","-out",str(key)],
+                           check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            key.chmod(0o600)
+            subprocess.run(["openssl","pkey","-in",str(key),"-pubout","-out",str(pub)],
+                           check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            pub.chmod(0o600)
+        return key,pub
+
+    def fixture_sign(self,manifest,out,seq=1,extra=()):
+        key,_=self.fixture_signing_key()
+        args=["python3",str(Path(__file__).resolve().parents[1]/"sign-deploy-request.py"),
+              "--manifest",str(manifest),"--key",str(key),"--out",str(out),"--tag","fixture-1",
+              "--sha",self.sha,"--sequence",str(seq),"--approved"]
+        return subprocess.run(args+list(extra),capture_output=True,text=True)
+
+    def test_signer_authenticates_exact_bytes_and_rejects_wrong_identity(self):
+        self.make()
+        manifest=self.out/"manifest.json"
+        signed=self.root.parent/"signed"
+        r=self.fixture_sign(manifest,signed)
+        self.assertEqual(0,r.returncode,r.stderr)
+        data=json.loads((signed/"request.json").read_bytes())
+        self.assertEqual(self.sha,data["commit"])
+        self.assertEqual(hashlib.sha256(manifest.read_bytes()).hexdigest(),data["manifest_sha256"])
+        self.assertEqual(1,data["sequence"])
+        _,pub=self.fixture_signing_key()
+        check=subprocess.run(["openssl","dgst","-sha256","-verify",str(pub),"-signature",str(signed/"request.sig"),str(signed/"request.json")],capture_output=True)
+        self.assertEqual(0,check.returncode)
+        r=self.fixture_sign(manifest,self.root.parent/"wrong",extra=["--tag","wrong-tag"])
+        self.assertNotEqual(0,r.returncode)
+        self.assertFalse((self.root.parent/"wrong").exists())
+
+    def test_php_preparation_auth_replay_and_archive_safety(self):
+        php=shutil.which("php")
+        if not php:
+            if os.environ.get("REQUIRE_REAL_PHP")=="1": self.fail("PHP CLI required")
+            self.skipTest("PHP CLI unavailable")
+        self.make()
+        key,pub=self.fixture_signing_key()
+        app=self.root.parent/"live"
+        app.mkdir()
+        (app/".env").write_text("synthetic protected configuration")
+        (app/"photo.jpg").write_bytes(b"synthetic photo")
+        before={p.name:p.read_bytes() for p in app.iterdir()}
+        deploy=Path(__file__).resolve().parents[1]/"deploy"
+        initial={"schema":1,"highest_sequence":0,"request_id":None,"status":"idle","manifest_sha256":None,"commit":None}
+
+        def fixture(name,manifest=None,archive=None,seq=1):
+            private=self.root.parent/name
+            private.mkdir(mode=0o700)
+            for d in ("control","state","staging"):
+                (private/d).mkdir(mode=0o700)
+            incoming=private/"staging/incoming"
+            incoming.mkdir(mode=0o700)
+            ledger=private/"state/request-ledger.json"
+            ledger.write_text(json.dumps(initial))
+            ledger.chmod(0o600)
+            (private/"state/deploy.lock").touch(mode=0o600)
+            shutil.copyfile(pub,private/"control/deploy-signing-public.pem")
+            (private/"control/deploy-signing-public.pem").chmod(0o600)
+            manifest=manifest or self.out/"manifest.json"
+            archive=archive or self.out/"runtime.tar.gz"
+            signed=self.root.parent/(name+"-request")
+            r=self.fixture_sign(manifest,signed,seq)
+            self.assertEqual(0,r.returncode,r.stderr)
+            for source,dest in ((signed/"request.json","request.json"),(signed/"request.sig","request.sig"),
+                                (manifest,"manifest.json"),(archive,"runtime.tar.gz")):
+                shutil.copyfile(source,incoming/dest)
+                (incoming/dest).chmod(0o600)
+            args=[php,"-d","disable_functions=proc_open",str(deploy/"prepare-release.php"),
+                  "--private-root",str(private),"--app-root",str(app),"--local-input"]
+            return private,incoming,ledger,args
+
+        def run(args,success):
+            r=subprocess.run(args,capture_output=True,text=True)
+            self.assertEqual(success,r.returncode==0,r.stdout+r.stderr)
+            self.assertEqual(before,{p.name:p.read_bytes() for p in app.iterdir()})
+            return r
+
+        private,incoming,ledger,args=fixture("valid")
+        r=run(args,True)
+        self.assertIn("no deployment authorized",r.stdout)
+        state=json.loads(ledger.read_text())
+        self.assertEqual("prepared_local",state["status"])
+        self.assertEqual(1,state["highest_sequence"])
+        stage=private/"staging"/("verified-"+state["request_id"])/"runtime"
+        m=json.loads((incoming/"manifest.json").read_text())
+        self.assertEqual({f["path"] for f in m["files"]},{str(p.relative_to(stage)) for p in stage.rglob("*") if p.is_file()})
+        for f in m["files"]:
+            self.assertEqual(f["sha256"],hashlib.sha256((stage/f["path"]).read_bytes()).hexdigest())
+        run(args,False)
+        self.assertEqual(state,json.loads(ledger.read_text()))
+
+        _,incoming,ledger,args=fixture("tampered-signature")
+        sig=bytearray((incoming/"request.sig").read_bytes()); sig[0]^=1
+        (incoming/"request.sig").write_bytes(sig)
+        run(args,False)
+        self.assertEqual(initial,json.loads(ledger.read_text()))
+
+        _,incoming,ledger,args=fixture("expired")
+        r=json.loads((incoming/"request.json").read_bytes())
+        r.update(issued_at=int(time.time())-7200,expires_at=int(time.time())-3600)
+        (incoming/"request.json").write_bytes((json.dumps(r,sort_keys=True,separators=(",",":"))+"\n").encode())
+        subprocess.run(["openssl","dgst","-sha256","-sign",str(key),"-out",str(incoming/"request.sig"),str(incoming/"request.json")],check=True)
+        run(args,False)
+        self.assertEqual(initial,json.loads(ledger.read_text()))
+
+        _,incoming,ledger,args=fixture("wrong-environment")
+        r=json.loads((incoming/"request.json").read_bytes())
+        r["environment"]="uat"
+        (incoming/"request.json").write_bytes((json.dumps(r,sort_keys=True,separators=(",",":"))+"\n").encode())
+        subprocess.run(["openssl","dgst","-sha256","-sign",str(key),"-out",str(incoming/"request.sig"),str(incoming/"request.json")],check=True)
+        run(args,False)
+        self.assertEqual(initial,json.loads(ledger.read_text()))
+
+        private,_,ledger,args=fixture("busy")
+        with (private/"state/deploy.lock").open("rb") as held:
+            fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            run(args,False)
+        self.assertEqual(initial,json.loads(ledger.read_text()))
+
+        _,_,ledger,args=fixture("wrong-sequence",seq=2)
+        run(args,False)
+        self.assertEqual(initial,json.loads(ledger.read_text()))
+
+        _,incoming,ledger,args=fixture("tampered-archive")
+        with (incoming/"runtime.tar.gz").open("r+b") as f:
+            f.seek(12); data=f.read(1); f.seek(12); f.write(bytes([data[0]^1]))
+        run(args,False)
+        self.assertEqual(initial,json.loads(ledger.read_text()))
+
+        # Even a correctly signed envelope cannot authorize a path traversal or link.
+        for mode in ("traversal","symlink"):
+            malicious=self.root.parent/(mode+".tar.gz")
+            with tarfile.open(malicious,"w:gz",format=tarfile.USTAR_FORMAT) as tar:
+                item=tarfile.TarInfo("../escape" if mode=="traversal" else m["files"][0]["path"])
+                if mode=="symlink":
+                    item.type=tarfile.SYMTYPE; item.linkname="../escape"
+                    tar.addfile(item)
+                else:
+                    item.size=1; tar.addfile(item,io.BytesIO(b"x"))
+            changed=json.loads((self.out/"manifest.json").read_bytes())
+            changed["archive"].update(size=malicious.stat().st_size,sha256=hashlib.sha256(malicious.read_bytes()).hexdigest())
+            manifest=self.root.parent/(mode+".json")
+            manifest.write_text(json.dumps(changed,sort_keys=True,separators=(",",":"))+"\n")
+            private,_,ledger,args=fixture(mode,manifest,malicious)
+            run(args,False)
+            self.assertEqual("rejected",json.loads(ledger.read_text())["status"])
+            self.assertFalse((private/"staging/escape").exists())
+            run(args,False)
+
+        # URL allowlist does not accept credentials, arbitrary origins or non-HTTPS.
+        code="require $argv[1]; foreach (array_slice($argv,2) as $u) echo allowedDownloadUrl($u)?'1':'0';"
+        urls=["https://github.com/example","https://release-assets.githubusercontent.com/example",
+              "http://github.com/example","https://github.com.evil.invalid/example",
+              "https://user@github.com/example","https://github.com:444/example"]
+        r=subprocess.run([php,"-r",code,str(deploy/"fetch-release.php")]+urls,capture_output=True,text=True)
+        self.assertEqual(0,r.returncode,r.stderr)
+        self.assertEqual("110000",r.stdout)
 
 
 if __name__ == "__main__":
