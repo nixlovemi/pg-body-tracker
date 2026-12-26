@@ -10,9 +10,7 @@
         <meta name="author" content="" />
         <link rel="shortcut icon" type="image/x-icon" href="/images/favicon.ico" />
 
-        @if (env('APP_ENV') == 'production')
-            @include('layout.partials.google-analytics', ['GOOGLE_CODE' => 'G-J4EGCK5K6Z'])
-        @endif
+        @include('layout.partials.google-analytics', ['analyticsContext' => 'app'])
 
         @livewireStyles
         @yield('CORE_HEADER_CUSTOM_CSS')

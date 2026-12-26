@@ -1,0 +1,61 @@
+<?php
+declare(strict_types=1);
+// Deliberately restricted to synthetic fixture trees. No production entrypoint.
+if (PHP_SAPI !== 'cli') exit(64);
+umask(0077);
+ini_set('display_errors','0');
+ini_set('log_errors','0');
+require __DIR__.'/runtime-validation.php';
+require __DIR__.'/request-validation.php';
+require __DIR__.'/private-release-state.php';
+require __DIR__.'/overlay-planning.php';
+require __DIR__.'/overlay-transaction.php';
+
+require __DIR__.'/verified-overlay.php';
+$deploy=null; $application=null;
+try {
+    $o=getopt('', ['sandbox-root:','apply','rollback','interrupt-after:','max-private-kib:']);
+    if (!is_string($o['sandbox-root']??null) || (isset($o['apply'])===isset($o['rollback']))) bad();
+    $sandbox=privateDir($o['sandbox-root']);
+    $marker=$sandbox.'/.pgbt-overlay-fixture';
+    strictPrivateFile($marker);
+    if (boundedRegular($marker,128)!=="PGBT_OVERLAY_FIXTURE_V1\n") bad();
+    $app=privateDir($sandbox.'/app'); $private=privateDir($sandbox.'/private');
+    $device=txRootId($app)['dev'];
+    txDir($app,$device);
+    $control=privateDir($private.'/control'); $state=privateDir($private.'/state');
+    $backups=privateDir($private.'/backups');
+    $deploy=rehearsalLock($state.'/deploy.lock');
+    strictPrivateFile($state.'/application.pause');
+    if (boundedRegular($state.'/application.pause',128)!=="sandbox-paused\n") bad();
+    $application=rehearsalLock($state.'/application.lock');
+    $ledgerPath=$state.'/request-ledger.json';
+    strictPrivateFile($ledgerPath);
+    $ledger=readLedger($ledgerPath);
+    if ($ledger['status']!=='prepared_local') bad();
+    $root=$backups.'/overlay-'.$ledger['request_id'];
+    $policy=jsonFile(__DIR__.'/runtime-policy.json');
+    $interrupt=null;
+    if (isset($o['interrupt-after'])) {
+        if (!is_string($o['interrupt-after']) || !preg_match('/\A[0-9]{1,6}\z/D',$o['interrupt-after'])) bad();
+        $interrupt=(int)$o['interrupt-after'];
+    }
+    if (isset($o['rollback'])) {
+        txRollback(privateDir($root),$app,$policy,$ledger,$device,$interrupt);
+        echo "REHEARSAL ROLLED BACK\n";
+    } else {
+        if (txStat($root)!==false) bad();
+        $cap=$o['max-private-kib']??'4194304';
+        if (!is_string($cap) || !preg_match('/\A[1-9][0-9]{0,6}\z/D',$cap) || (int)$cap>4194304) bad();
+        $context=verifiedFixtureOverlay($private,$app,$ledger,$policy);
+        [$plan,$replan]=approvedOverlayPlan($private,$app,$context,$policy,$device,(int)$cap);
+        txApply($root,$app,$context['stage'],$context['files'],$plan,$policy,$replan,$device,$interrupt);
+        echo "REHEARSAL APPLIED (fixture only)\n";
+    }
+} catch (Throwable $error) {
+    fwrite(STDERR,"Overlay rehearsal rejected; review private journal.\n");
+    exit(1);
+} finally {
+    if (is_resource($application)) fclose($application);
+    if (is_resource($deploy)) fclose($deploy);
+}

@@ -30,6 +30,24 @@ return [
         'region' => env('AWS_DEFAULT_REGION', 'us-east-1'),
     ],
 
+    // Existing public GA4 measurement IDs; optional deployment overrides.
+    'analytics' => [
+        'site' => [
+            'measurement_id' => env('GOOGLE_ANALYTICS_SITE_ID', 'G-EN2Y0DK5RE'),
+            'routes' => ['site.home', 'site.privacy', 'site.terms', 'site.faq'],
+        ],
+        'app' => [
+            'measurement_id' => env('GOOGLE_ANALYTICS_APP_ID', 'G-J4EGCK5K6Z'),
+            // Only generic navigation. No signed links, patient IDs, photos or reports.
+            'routes' => [
+                'app.login', 'app.register', 'app.registerPremium',
+                'app.dashboard.index', 'app.client.index', 'app.client.add',
+                'app.avaliation.index', 'app.calendar.index', 'app.report.index',
+                'app.subscription.upgrade', 'app.support.index',
+            ],
+        ],
+    ],
+
     'google' => [
         'client_id' => env('GOOGLE_CLIENT_ID'),
         'client_secret' => env('GOOGLE_CLIENT_SECRET'),

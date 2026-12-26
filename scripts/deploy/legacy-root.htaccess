@@ -1,0 +1,33 @@
+# Candidate for an Apache 2.4 fixed document root. Do NOT install before host acceptance.
+# All non-public requests are routed below public/, never served from the Laravel root.
+Options -Indexes -MultiViews
+RewriteEngine On
+# Conditions use the complete URI so rules remain meaningful in child contexts.
+RewriteOptions InheritDownBefore
+
+# Hosting certificate validation: only explicit challenge-token paths.
+RewriteCond %{REQUEST_URI} ^/\.well-known/acme-challenge/[A-Za-z0-9_-]+$
+RewriteRule ^ - [END]
+
+# Independent maintenance gate, even if Laravel/vendor cannot bootstrap.
+# Apache must see the marker under its actual configured DOCUMENT_ROOT.
+ErrorDocument 503 "Temporariamente indisponivel. Tente novamente em instantes."
+RewriteCond %{DOCUMENT_ROOT}/.pgbt-maintenance -f [OR]
+RewriteCond %{DOCUMENT_ROOT}/.pgbt-maintenance -l [OR]
+RewriteCond %{DOCUMENT_ROOT}/.pgbt-maintenance -d
+RewriteRule ^ - [R=503,END]
+
+# Never allow direct requests for dot files or directories.
+RewriteCond %{REQUEST_URI} (^|/)\.
+RewriteRule ^ - [F,END]
+
+# Deny known private code, control, data subtrees and project metadata.
+RewriteCond %{REQUEST_URI} ^/(?:app|bootstrap|config|database|resources|routes|scripts|vendor|tests|docs|node_modules)(?:/|$) [NC,OR]
+RewriteCond %{REQUEST_URI} ^/storage/(?:app|framework|logs)(?:/|$) [NC,OR]
+RewriteCond %{REQUEST_URI} ^/(?:artisan|composer\.(?:json|lock)|package(?:-lock)?\.json|webpack\.mix\.js|phpunit\.xml(?:\.dist)?|server\.php)(?:/|$) [NC]
+RewriteRule ^ - [F,END]
+
+# The leading slash is significant in REQUEST_URI. A boundary avoids matching /publicity.
+# [L] permits the subsequent public/.htaccess front-controller pass.
+RewriteCond %{REQUEST_URI} !^/public(?:/|$)
+RewriteRule ^ /public%{REQUEST_URI} [L]

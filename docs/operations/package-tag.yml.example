@@ -1,0 +1,80 @@
+# Candidate ONLY — not in .github/workflows, never registered or run.
+# No release creation, signing, secrets, branch writes or production dispatch.
+name: Prepare existing tag (candidate)
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag on main
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: pgbt-tag-preview
+  cancel-in-progress: false
+jobs:
+  package:
+    if: github.repository == 'nixlovemi/pg-body-tracker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout trusted control
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve explicit existing tag and verify exact main CI
+        id: gate
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ && "$TAG" != *..* && "$TAG" != *.lock ]]
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          git fetch origin "refs/tags/$TAG:refs/tags/$TAG"
+          SHA=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          [[ "$SHA" =~ ^[a-f0-9]{40}$ ]]
+          git merge-base --is-ancestor "$SHA" refs/remotes/origin/main
+          # Never trust a historical tag with weaker CI workflow than the reviewed controller.
+          git show "$SHA:.github/workflows/ci-tests.yml" > "$RUNNER_TEMP/tag-ci.yml"
+          cmp .github/workflows/ci-tests.yml "$RUNNER_TEMP/tag-ci.yml"
+          gh api "repos/nixlovemi/pg-body-tracker/actions/workflows/ci-tests.yml/runs?event=push&branch=main&head_sha=$SHA&per_page=100" > "$RUNNER_TEMP/runs.json"
+          read -r RUN ATTEMPT < <(python3 scripts/verify-deploy-ci.py --sha "$SHA" --runs "$RUNNER_TEMP/runs.json")
+          gh api "repos/nixlovemi/pg-body-tracker/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json"
+          python3 scripts/verify-deploy-ci.py --sha "$SHA" --runs "$RUNNER_TEMP/runs.json" --jobs "$RUNNER_TEMP/jobs.json"
+          git worktree add --detach "$RUNNER_TEMP/tag-source" "$SHA"
+          printf 'sha=%s\n' "$SHA" >> "$GITHUB_OUTPUT"
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, xml, ctype, json, tokenizer, pdo_mysql, bcmath, fileinfo, curl, gd, exif, dom, openssl
+          coverage: none
+      - name: Build the exact tagged runtime without production secrets
+        env:
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ steps.gate.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/tag-source"
+          npm ci --no-audit --no-fund
+          npm run production
+          composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction --no-progress
+          composer check-platform-reqs --no-dev
+          test "$(git rev-parse HEAD)" = "$SHA"
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$SHA"
+          python3 "$GITHUB_WORKSPACE/scripts/deploy-tag-package.py" --checkout "$PWD" --out "$RUNNER_TEMP/runtime" --tag "$TAG" --sha "$SHA"
+      # Deliberately no upload, signing or release publication here.
+      # Before activation: pin all actions to reviewed immutable commit SHAs,
+      # add separate protected environment publishing job with least permission,
+      # independently reverify package, CI, tag and release asset uniqueness,
+      # then sign request using dedicated secret, atomically publish request ref.
