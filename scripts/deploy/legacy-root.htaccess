@@ -9,6 +9,14 @@ RewriteOptions InheritDownBefore
 RewriteCond %{REQUEST_URI} ^/\.well-known/acme-challenge/[A-Za-z0-9_-]+$
 RewriteRule ^ - [END]
 
+# Independent maintenance gate, even if Laravel/vendor cannot bootstrap.
+# Apache must see the marker under its actual configured DOCUMENT_ROOT.
+ErrorDocument 503 "Temporariamente indisponivel. Tente novamente em instantes."
+RewriteCond %{DOCUMENT_ROOT}/.pgbt-maintenance -f [OR]
+RewriteCond %{DOCUMENT_ROOT}/.pgbt-maintenance -l [OR]
+RewriteCond %{DOCUMENT_ROOT}/.pgbt-maintenance -d
+RewriteRule ^ - [R=503,END]
+
 # Never allow direct requests for dot files or directories.
 RewriteCond %{REQUEST_URI} (^|/)\.
 RewriteRule ^ - [F,END]

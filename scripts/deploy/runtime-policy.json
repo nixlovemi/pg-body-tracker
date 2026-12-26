@@ -16,7 +16,7 @@
     ".well-known", "public/.well-known"
   ],
   "protected_files": [
-    ".htaccess", "public/.htaccess", "sitemap.xml", "public/sitemap.xml",
+    ".htaccess", ".pgbt-maintenance", "public/.htaccess", "sitemap.xml", "public/sitemap.xml",
     "public/hot", ".env", ".env.example", ".env.backup"
   ],
   "required_runtime": [

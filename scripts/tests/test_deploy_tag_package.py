@@ -297,6 +297,40 @@ class PackageTest(unittest.TestCase):
         self.assertNotEqual(0,r.returncode)
         self.assertFalse((self.root.parent/"wrong").exists())
 
+    def test_php_retention_preserves_active_recovery_and_unknown(self):
+        php=shutil.which("php")
+        if not php:
+            if os.environ.get("REQUIRE_REAL_PHP")=="1": self.fail("PHP CLI required")
+            self.skipTest("PHP CLI unavailable")
+        root=self.root.parent/"retention"
+        root.mkdir(mode=0o700)
+        fixture=Path(__file__).resolve().parent/"fixtures/deploy-retention.php"
+        r=subprocess.run([php,"-d","disable_functions=proc_open",str(fixture),str(root)],capture_output=True,text=True)
+        self.assertEqual(0,r.returncode,r.stdout+r.stderr)
+
+    def test_php_lifecycle_fail_closed_and_migration_gate(self):
+        php=shutil.which("php")
+        if not php:
+            if os.environ.get("REQUIRE_REAL_PHP")=="1": self.fail("PHP CLI required")
+            self.skipTest("PHP CLI unavailable")
+        fixture=Path(__file__).resolve().parent/"fixtures/deploy-lifecycle.php"
+        for fault in ("success","no-pending","pre-schema","historical-hash","unapproved-pending",
+                      "unknown-ledger","overlay","migrate","post-schema","cache","internal","open","external","resume","kill"):
+            with self.subTest(fault=fault):
+                root=self.root.parent/("lifecycle-"+fault)
+                root.mkdir(mode=0o700)
+                r=subprocess.run([php,"-d","disable_functions=proc_open",str(fixture),str(root),fault],capture_output=True,text=True)
+                self.assertEqual(75 if fault=="kill" else 0,r.returncode,r.stdout+r.stderr)
+                if fault=="kill":
+                    state=json.loads((root/"lifecycle.json").read_text())
+                    self.assertEqual("migration_started",state["phase"])
+                    self.assertTrue(state["database_boundary_crossed"])
+                    self.assertIsNone(state["published_tag"])
+                    # A new invocation must reject before it performs any effects.
+                    replay=subprocess.run([php,str(fixture),str(root),"success"],capture_output=True)
+                    self.assertNotEqual(0,replay.returncode)
+                    self.assertEqual(state,json.loads((root/"lifecycle.json").read_text()))
+
     def test_php_transactional_overlay_and_recovery(self):
         php=shutil.which("php")
         if not php:

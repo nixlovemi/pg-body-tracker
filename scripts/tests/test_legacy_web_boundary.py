@@ -20,6 +20,7 @@ class LegacyWebBoundary(unittest.TestCase):
         cls.addClassCleanup(cls.temp.cleanup)
         root = Path(cls.temp.name)
         root.chmod(0o755)
+        cls.root = root
         cls.marker = "synthetic-private-canary-never-public"
         def write(path, data):
             p = root / path
@@ -127,6 +128,23 @@ echo json_encode(['uri'=>$_SERVER['REQUEST_URI'], 'method'=>$_SERVER['REQUEST_ME
                 self.assertNotIn(b"AllowOverride All", body)
                 if status == 200:
                     self.assertEqual(url, json.loads(body)["uri"])
+
+    def test_maintenance_blocks_front_controller_static_and_post(self):
+        marker=self.root/".pgbt-maintenance"
+        marker.write_text("synthetic maintenance")
+        try:
+            for path,method in [("/","GET"),("/public/index.php","GET"),("/css/site.css","GET"),
+                                ("/public/css/site.css","GET"),("/admin/doLogin","POST"),
+                                ("/storage/logo.txt","GET"),("/.env","GET")]:
+                with self.subTest(path=path):
+                    status,body,_=self.request(path,method)
+                    self.assertEqual(503,status)
+                    self.assertNotIn(self.marker.encode(),body)
+                    self.assertNotIn(b"synthetic maintenance",body)
+            self.assertEqual(200,self.request("/.well-known/acme-challenge/abc_123")[0])
+        finally:
+            marker.unlink()
+        self.assertEqual(200,self.request("/")[0])
 
     def test_directory_listing_denied(self):
         status, body, _ = self.request("/public/css/")
