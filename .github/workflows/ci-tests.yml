@@ -173,3 +173,14 @@ jobs:
           path: reference-schema.jsonl
           if-no-files-found: error
           retention-days: 7
+
+  legacy_web_boundary:
+    name: Legacy web boundary (Apache/PHP)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Test candidate rules against synthetic fixtures
+        env:
+          PG_TEST_APACHE: '1'
+        run: python3 scripts/tests/test_legacy_web_boundary.py -v

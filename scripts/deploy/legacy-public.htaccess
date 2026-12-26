@@ -1,0 +1,20 @@
+# Candidate for the public subtree. Do NOT install before host acceptance.
+Options -MultiViews -Indexes
+RewriteEngine On
+
+# Deny hidden resources and script-like files other than the exact front controller.
+# Existing demo stubs are deliberately not executable in the candidate.
+RewriteRule "(^|/)\." - [F,END]
+RewriteRule "^(?!index\.php$).*\.(?:php[0-9]*|phtml|pht|phar|cgi|fcgi|pl|shtml)(?:[./]|$)" - [F,END,NC]
+
+# Retain the original Laravel routing and Authorization handling.
+RewriteCond %{HTTP:Authorization} .
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteCond %{REQUEST_URI} (.+)/$
+RewriteRule ^ %1 [L,R=301]
+
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^ index.php [L]
