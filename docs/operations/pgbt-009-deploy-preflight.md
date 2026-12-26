@@ -109,6 +109,10 @@ Resultado em 25/12/2026: sintaxe OK; 15 testes passaram em ambiente isolado. Fix
 4. No Google Analytics, confirmar que os properties/streams atualmente usados continuam sendo os desejados para site e aplicação; não enviar token, credenciais nem export de dados. Confirmar configuração de Enhanced Measurement e consentimento; manter a coleta de páginas desejadas sem dados de saúde/PII/URLs sensíveis. Se a partial FTP tiver comportamento diferente, informar somente a diferença ou fornecer versão sanitizada.
 5. Após o relatório, implementar fase 2 na branch/PR: Analytics versionado, reconciliação de migrations, lockfile npm e gate integral; executar CI e build antes de qualquer publicação. Fases posteriores implementarão polling, executor e smoke em sandbox. Nesta etapa não criar secrets, tag, release, arquivos runtime em produção, jobs de deploy ou backup no GitHub.
 
+### Reconciliação do histórico de migrations
+
+O procedimento independente de auditoria e reconciliação controlada está documentado em [pgbt-009-migration-reconciliation.md](pgbt-009-migration-reconciliation.md). O CI MySQL permanece; o job MariaDB 10.6/PHP 8.3 gera referência sintética e executa todos os testes. Comparação offline somente leitura; nenhuma migration é registrada automaticamente. A origem privada deve permanecer fora do GitHub.
+
 ## 5. Bootstrap inicial (futuro, com aprovação separada)
 
 1. Congelar FTP manual; registrar último estado e incidentes. Fazer cópia integral do FTP (inclusive arquivos ocultos), exportar inventário/ownership/mtime/diffs e backup consistente do banco usando painel; guardar em local privado com restauração ensaiada. Conferir versão e crons existentes, fuso, usuário web/cron, quota, aliases e paths legados.

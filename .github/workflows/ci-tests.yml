@@ -83,3 +83,92 @@ jobs:
 
       - name: Run tests
         run: php artisan test --without-tty
+
+  mariadb_schema:
+    name: MariaDB 10.6 / PHP 8.3
+    runs-on: ubuntu-latest
+
+    services:
+      mariadb:
+        image: mariadb:10.6
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: pg_body_tracker_test
+          MYSQL_USER: github
+          MYSQL_PASSWORD: github
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mariadb-admin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      APP_ENV: testing
+      APP_DEBUG: true
+      APP_KEY: base64:8fP+5z9N8mM8v9nqP1J9t7bQ2W5X4sY0kL3rT6uV1wQ=
+      APP_URL: http://127.0.0.1:8000
+      APP_PREFIX_FOLDER: admin
+
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_DATABASE: pg_body_tracker_test
+      DB_USERNAME: github
+      DB_PASSWORD: github
+
+      DB_HOST_TEST: 127.0.0.1
+      DB_PORT_TEST: 3306
+      DB_DATABASE_TEST: pg_body_tracker_test
+      DB_USERNAME_TEST: github
+      DB_PASSWORD_TEST: github
+
+      CACHE_DRIVER: array
+      SESSION_DRIVER: array
+      QUEUE_CONNECTION: sync
+      MAIL_MAILER: array
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, xml, ctype, json, tokenizer, pdo_mysql, bcmath, fileinfo
+          coverage: none
+
+      - name: Install dependencies
+        run: composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Prepare environment file
+        run: |
+          cp .env.example .env
+
+      - name: Generate app key
+        run: php artisan key:generate --force
+
+      - name: Reset and run migrations
+        run: php artisan migrate:fresh --force
+
+      # Only the disposable CI schema is captured, before tests change fixtures.
+      - name: Capture reference schema and verify audit tooling
+        env:
+          MARIADB_CONTAINER: ${{ job.services.mariadb.id }}
+        run: |
+          python3 scripts/tests/test_compare_migration_schema.py -v
+          docker exec -i -e MYSQL_PWD=github "$MARIADB_CONTAINER" mariadb --user=github --batch --raw --skip-column-names pg_body_tracker_test < scripts/migration-schema-audit.sql > reference-schema.jsonl
+          python3 scripts/compare-migration-schema.py reference-schema.jsonl reference-schema.jsonl
+
+      - name: Run tests
+        run: php artisan test --without-tty
+
+      - name: Upload synthetic reference schema
+        uses: actions/upload-artifact@v4
+        with:
+          name: mariadb-10.6-reference-schema
+          path: reference-schema.jsonl
+          if-no-files-found: error
+          retention-days: 7
