@@ -11,12 +11,16 @@ require __DIR__.'/stage-archive.php';
 require __DIR__.'/fetch-release.php';
 
 require __DIR__.'/private-release-state.php';
+require __DIR__.'/overlay-transaction.php';
+require __DIR__.'/polling.php';
 
-$lock=null; $reserved=false; $request=null; $ledgerPath=null;
+$lock=null; $reserved=false; $request=null; $ledgerPath=null; $poll=false; $logs=null;
 try {
-    $opts=getopt('', ['private-root:','app-root:','fetch','local-input','max-private-kib:']);
+    $opts=getopt('', ['private-root:','app-root:','fetch','local-input','poll','max-private-kib:']);
     if (!is_string($opts['private-root']??null) || !is_string($opts['app-root']??null)
         || (isset($opts['fetch'])===isset($opts['local-input']))) bad();
+    $poll=isset($opts['poll']);
+    if ($poll && !isset($opts['fetch'])) bad();
     $private=privateDir($opts['private-root']);
     $app=realpath($opts['app-root']);
     if ($app===false || $app==='/' || $private==='/' || under($private,$app) || under($app,$private)) bad();
@@ -35,7 +39,15 @@ try {
     $ledgerPath=$state.'/request-ledger.json';
     strictPrivateFile($ledgerPath);
     $ledger=readLedger($ledgerPath);
-    if (!in_array($ledger['status'],['idle','resolved'],true)) bad();
+    if ($poll) {
+        $enable=$control.'/poll.enabled';
+        strictPrivateFile($enable);
+        if (boundedRegular($enable,128)!=="prepare-only-v1\n") bad();
+        $logs=privateDir($private.'/logs');
+        privateDir($state.'/seen-requests');
+        // Current in-progress or unresolved request: no network, no replay.
+        if (!pollingEligible($ledger)) { echo "POLL BLOCKED BY EXISTING REQUEST\n"; exit(0); }
+    } elseif (!pollingEligible($ledger)) bad();
     $keyPath=$control.'/deploy-signing-public.pem';
     strictPrivateFile($keyPath);
     $key=boundedRegular($keyPath,8192);
@@ -43,8 +55,19 @@ try {
     $incoming=$staging.'/incoming';
     budget($private,4*1024**2,$cap);
     if (isset($opts['fetch'])) {
-        if (!mkdir($incoming,0700)) bad();
-        $ref=resolveRequestRef($incoming);
+        if ($poll) {
+            // Incoming from any earlier interrupted/rejected/prepared request
+            // remains evidence until an explicit recovery/cleanup decision.
+            if (txStat($incoming)!==false) { echo "POLL BLOCKED BY INCOMING STATE\n"; exit(0); }
+            $ref=resolveRequestRef($staging);
+            if (!pollRefIsNew(pollCursor($state),$ref)) { echo "POLL NO CHANGE\n"; exit(0); }
+            // Reserve the ref before downloading; a kill never replays it.
+            rememberPollRef($state,$ref);
+            if (!mkdir($incoming,0700)) bad();
+        } else {
+            if (!mkdir($incoming,0700)) bad();
+            $ref=resolveRequestRef($incoming);
+        }
         $base='https://raw.githubusercontent.com/'.REQUEST_REPOSITORY.'/'.$ref.'/';
         downloadPublic($base.'request.json',$incoming.'/request.json',MAX_REQUEST_BYTES);
         downloadPublic($base.'request.sig',$incoming.'/request.sig',MAX_SIGNATURE_BYTES);
@@ -81,6 +104,7 @@ try {
     $target=$staging.'/verified-'.$request['request_id'];
     if (file_exists($target) || is_link($target)) bad();
     // Reserve sequence before any extraction. Interrupted/failed state cannot auto-retry.
+    if ($poll) pollReserveUuid($state,$request);
     persistLedger($ledgerPath,$request,'preparing');
     $reserved=true;
     if (!mkdir($target,0700)) bad();
@@ -95,12 +119,14 @@ try {
     authenticatedRequest($raw,$sig,$key,time());
     persistLedger($ledgerPath,$request,isset($opts['fetch'])?'prepared':'prepared_local');
     $reserved=false;
+    if ($poll) pollLog($logs,'staged');
     // IDs are intentionally not echoed: keep status minimal and private.
     echo "PREPARED (no deployment authorized)\n";
 } catch (Throwable $error) {
     if ($reserved) {
         try { persistLedger($ledgerPath,$request,'rejected'); } catch (Throwable $ignored) {}
     }
+    if ($poll && $logs!==null && is_resource($lock)) { try { pollLog($logs,'rejected'); } catch (Throwable $ignored) {} }
     fwrite(STDERR,"Preparation rejected; review private state.\n");
     exit(1);
 } finally {

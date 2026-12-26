@@ -47,6 +47,8 @@ class PackageTest(unittest.TestCase):
         self.write("scripts/cron/README.md", "not runtime")
         self.write("tests/Example.php", "dev only")
         self.write("database/seeders/Example.php", "seed excluded")
+        self.write("database/migrations/2024_01_01_000001_create_fixture.php", "synthetic historical migration")
+        self.write("database/migrations/2024_01_02_000002_add_fixture.php", "synthetic pending migration")
         self.git("add", ".")
         self.git("commit", "-qm", "synthetic tag")
         self.git("tag", "fixture-1")
@@ -330,6 +332,168 @@ class PackageTest(unittest.TestCase):
                     replay=subprocess.run([php,str(fixture),str(root),"success"],capture_output=True)
                     self.assertNotEqual(0,replay.returncode)
                     self.assertEqual(state,json.loads((root/"lifecycle.json").read_text()))
+
+    def test_ci_gate_requires_exact_latest_main_push_and_all_steps(self):
+        spec=importlib.util.spec_from_file_location("ci_gate",Path(__file__).resolve().parents[1]/"verify-deploy-ci.py")
+        gate=importlib.util.module_from_spec(spec); spec.loader.exec_module(gate)
+        sha="a"*40
+        def row(**changes):
+            return dict(id=100,run_number=10,run_attempt=1,workflow_id=gate.WORKFLOW_ID,path=gate.WORKFLOW_PATH,
+                event="push",head_branch="main",head_sha=sha,repository={"id":gate.REPO_ID,"full_name":gate.REPOSITORY},
+                head_repository={"id":gate.REPO_ID},status="completed",conclusion="success",**{}) | changes
+        def payload(*rows): return {"total_count":len(rows),"workflow_runs":list(rows)}
+        self.assertEqual((100,1),gate.choose_run(payload(row()),sha))
+        for changes in ({"conclusion":"failure"},{"status":"in_progress"},{"head_sha":"b"*40},
+                        {"event":"pull_request"},{"head_branch":"other"},{"path":"other.yml"},
+                        {"head_repository":{"id":1}}):
+            with self.subTest(changes=changes),self.assertRaises(ValueError):
+                gate.choose_run(payload(row(**changes)),sha)
+        with self.assertRaises(ValueError):
+            gate.choose_run(payload(row(),row(id=101,run_number=11,conclusion="failure")),sha)
+        steps={"Reset and run migrations","Run tests","Capture reference schema and verify audit tooling",
+               "Test candidate rules against synthetic fixtures","Build from lock","Install locked production dependencies",
+               "Seal and verify full runtime in disposable CI workspace"}
+        jobs=[dict(name=n,run_id=100,run_attempt=1,head_sha=sha,status="completed",conclusion="success",
+                   steps=[dict(name=s,status="completed",conclusion="success") for s in steps])
+              for n in gate.REQUIRED_JOBS]
+        package={"total_count":len(jobs),"jobs":jobs}
+        gate.verify_jobs(package,sha,100,1)
+        for change in ("missing","skip","wrong-attempt","wrong-sha"):
+            bad=json.loads(json.dumps(package))
+            if change=="missing": bad["jobs"].pop()
+            elif change=="skip":
+                j=next(j for j in bad["jobs"] if j["name"]=="PHPUnit")
+                next(s for s in j["steps"] if s["name"]=="Run tests")["conclusion"]="skipped"
+            elif change=="wrong-attempt": bad["jobs"][0]["run_attempt"]=2
+            else: bad["jobs"][0]["head_sha"]="b"*40
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                gate.verify_jobs(bad,sha,100,1)
+
+    def test_php_poll_cursor_uuid_and_bounded_logs(self):
+        php=shutil.which("php")
+        if not php:
+            if os.environ.get("REQUIRE_REAL_PHP")=="1": self.fail("PHP CLI required")
+            self.skipTest("PHP CLI unavailable")
+        root=self.root.parent/"poll"
+        root.mkdir(mode=0o700)
+        fixture=Path(__file__).resolve().parent/"fixtures/deploy-poll.php"
+        r=subprocess.run([php,"-d","disable_functions=proc_open",str(fixture),str(root)],capture_output=True,text=True)
+        self.assertEqual(0,r.returncode,r.stdout+r.stderr)
+
+    def test_php_integrated_release_rehearsal(self):
+        php=shutil.which("php")
+        if not php:
+            if os.environ.get("REQUIRE_REAL_PHP")=="1": self.fail("PHP CLI required")
+            self.skipTest("PHP CLI unavailable")
+        self.make()
+        _,pub=self.fixture_signing_key()
+        deploy=Path(__file__).resolve().parents[1]/"deploy"
+        manifest=self.out/"manifest.json"
+        digest=hashlib.sha256(manifest.read_bytes()).hexdigest()
+        signed=self.root.parent/"integrated-request"
+        self.assertEqual(0,self.fixture_sign(manifest,signed).returncode)
+        request=json.loads((signed/"request.json").read_text())
+        files=json.loads(manifest.read_text())["files"]
+        old="2024_01_01_000001_create_fixture"
+        new="2024_01_02_000002_add_fixture"
+        historical=next(f["sha256"] for f in files if f["path"]=="database/migrations/"+old+".php")
+        before_db={"schema_sha256":"a"*64,"applied":{old:3}}
+        after_db={"schema_sha256":"b"*64,"applied":{old:3,new:4}}
+        prefix=[php,"-d","disable_functions=proc_open"]
+        def put(p,b,mode=0o600):
+            p.parent.mkdir(parents=True,exist_ok=True)
+            p.write_bytes(b)
+            p.chmod(mode)
+        def put_json(p,v): put(p,json.dumps(v).encode())
+        def run(args,code):
+            r=subprocess.run(args,capture_output=True,text=True)
+            self.assertEqual(code,r.returncode,r.stdout+r.stderr)
+            return r
+        for fault in ("none","overlay-kill","migration-fail","migration-kill","open-kill","health-fail"):
+            with self.subTest(fault=fault):
+                sandbox=self.root.parent/("integrated-"+fault)
+                sandbox.mkdir(mode=0o700)
+                app=sandbox/"app"; private=sandbox/"private"
+                app.mkdir(mode=0o700); private.mkdir(mode=0o700)
+                put(sandbox/".pgbt-release-fixture",b"PGBT_RELEASE_FIXTURE_V1\n")
+                for d in ("control","state","staging","backups","staging/incoming"):
+                    (private/d).mkdir(mode=0o700)
+                state=private/"state"; control=private/"control"; incoming=private/"staging/incoming"
+                put(state/"deploy.lock",b""); put(state/"application.lock",b"")
+                put_json(state/"request-ledger.json",{"schema":1,"highest_sequence":0,"request_id":None,
+                    "status":"idle","manifest_sha256":None,"commit":None})
+                put_json(state/"fixture-database.json",before_db)
+                put(control/"deploy-signing-public.pem",pub.read_bytes())
+                for source in (signed/"request.json",signed/"request.sig",manifest,self.out/"runtime.tar.gz"):
+                    put(incoming/source.name,source.read_bytes())
+                put(app/"app/Policies/SamplePolicy.php",b"legacy policy",0o640)
+                put(app/"app/Obsolete.php",b"legacy code",0o644)
+                put(app/".env",b"synthetic secret")
+                put(app/"public/img/users/photo.jpg",b"synthetic photo")
+                put(app/"database/migrations"/(old+".php"),b"synthetic historical migration",0o644)
+                def tree():
+                    return {str(p.relative_to(app)):(p.read_bytes(),p.stat().st_mode&0o777)
+                        for p in app.rglob("*") if p.is_file() and p.name!=".pgbt-maintenance"}
+                before=tree()
+                run(prefix+[str(deploy/"prepare-release.php"),"--private-root",str(private),"--app-root",str(app),"--local-input"],0)
+                stage=private/"staging"/("verified-"+request["request_id"])/"runtime"
+                args=prefix+[str(deploy/"plan-ftp-overlay.php"),"--app-root",str(app),"--stage-root",str(stage),
+                    "--manifest",str(manifest),"--manifest-sha256",digest,"--expected-sha",self.sha]
+                plan=json.loads(run(args,0).stdout)
+                decisions=[]
+                for path in plan["unmanaged_review"]+plan["unmanaged_root_review"]:
+                    if path=="app/Obsolete.php":
+                        decisions.append({"path":path,"action":"quarantine","sha256":hashlib.sha256((app/path).read_bytes()).hexdigest()})
+                    else: decisions.append({"path":path,"action":"preserve"})
+                review=control/"bootstrap-review.json"
+                put_json(review,{"schema":1,"review_sha256":plan["review_sha256"],"backup_sha256":"a"*64,"decisions":decisions})
+                approved=json.loads(run(args+["--bootstrap-review",str(review)],0).stdout)
+                approval=hashlib.sha256((json.dumps(approved,separators=(",",":"),ensure_ascii=True)+"\n").encode()).hexdigest()
+                put_json(control/"overlay-approval.json",{"schema":1,"request_id":request["request_id"],"plan_sha256":approval})
+                put_json(control/"migration-approval.json",{"schema":1,"request_id":request["request_id"],"manifest_sha256":digest,
+                    "before":before_db,"applied_files":{old:historical},"pending":[new],
+                    "after_schema_sha256":after_db["schema_sha256"],"database_backup_sha256":"c"*64})
+                cmd=prefix+[str(deploy/"rehearse-release.php"),"--sandbox-root",str(sandbox)]
+                def status(): return json.loads(run(cmd+["--status"],0).stdout)
+                self.assertFalse(status()["ready"])
+                with (state/"application.lock").open("rb") as lock:
+                    fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
+                    run(cmd+["--apply"],1)
+                self.assertEqual(before,tree())
+                self.assertFalse((app/".pgbt-maintenance").exists())
+                expected=0 if fault=="none" else (75 if fault.endswith("kill") else 1)
+                run(cmd+["--apply","--fault",fault],expected)
+                s=status()
+                self.assertEqual(fault=="none",s["ready"])
+                self.assertEqual("fixture-1" if fault=="none" else None,s["tag"])
+                self.assertEqual(before[".env"],tree()[".env"])
+                self.assertEqual(before["public/img/users/photo.jpg"],tree()["public/img/users/photo.jpg"])
+                run(cmd+["--apply"],1)
+                if fault=="none":
+                    self.assertEqual(after_db,json.loads((state/"fixture-database.json").read_text()))
+                    for f in files: self.assertEqual(f["sha256"],hashlib.sha256((app/f["path"]).read_bytes()).hexdigest())
+                    self.assertFalse((state/"application.pause").exists())
+                    self.assertFalse((app/".pgbt-maintenance").exists())
+                    target=app/"app/Policies/SamplePolicy.php"
+                    saved=target.read_bytes()
+                    put(target,b"manual drift",0o644)
+                    self.assertFalse(status()["ready"])
+                    put(target,saved,0o644)
+                    self.assertTrue(status()["ready"])
+                else:
+                    run(cmd+["--watchdog"],0)
+                    self.assertTrue((state/"application.pause").exists())
+                    self.assertTrue((app/".pgbt-maintenance").exists())
+                    database=(state/"fixture-database.json").read_bytes()
+                    run(cmd+["--recover"],0 if fault=="overlay-kill" else 1)
+                    self.assertEqual(database,(state/"fixture-database.json").read_bytes())
+                    self.assertFalse(status()["ready"])
+                    if fault=="overlay-kill":
+                        self.assertEqual(before,tree())
+                        self.assertEqual("recovered_code",status()["phase"])
+                        run(cmd+["--recover"],0)
+                    else:
+                        self.assertTrue(status()["database_boundary_crossed"])
 
     def test_php_transactional_overlay_and_recovery(self):
         php=shutil.which("php")
