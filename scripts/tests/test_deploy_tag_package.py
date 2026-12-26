@@ -297,6 +297,131 @@ class PackageTest(unittest.TestCase):
         self.assertNotEqual(0,r.returncode)
         self.assertFalse((self.root.parent/"wrong").exists())
 
+    def test_php_transactional_overlay_and_recovery(self):
+        php=shutil.which("php")
+        if not php:
+            if os.environ.get("REQUIRE_REAL_PHP")=="1": self.fail("PHP CLI required")
+            self.skipTest("PHP CLI unavailable")
+        self.make()
+        _,pub=self.fixture_signing_key()
+        deploy=Path(__file__).resolve().parents[1]/"deploy"
+        manifest=self.out/"manifest.json"
+        digest=hashlib.sha256(manifest.read_bytes()).hexdigest()
+        signed=self.root.parent/"overlay-request"
+        r=self.fixture_sign(manifest,signed)
+        self.assertEqual(0,r.returncode,r.stderr)
+        request=json.loads((signed/"request.json").read_text())
+        for interruption in (True,False):
+            sandbox=self.root.parent/("overlay-interrupt" if interruption else "overlay-complete")
+            sandbox.mkdir(mode=0o700)
+            app=sandbox/"app"
+            private=sandbox/"private"
+            app.mkdir(mode=0o700)
+            private.mkdir(mode=0o700)
+            def put(p,content,mode=0o600):
+                p.parent.mkdir(parents=True,exist_ok=True)
+                p.write_bytes(content)
+                p.chmod(mode)
+            def snapshot():
+                return {str(p.relative_to(app)): (p.read_bytes() if p.is_file() else None,p.stat().st_mode & 0o7777)
+                        for p in app.rglob("*")}
+            def run(args,code):
+                r=subprocess.run(args,capture_output=True,text=True)
+                self.assertEqual(code,r.returncode,r.stdout+r.stderr)
+                return r
+            put(sandbox/".pgbt-overlay-fixture",b"PGBT_OVERLAY_FIXTURE_V1\n")
+            for d in ("control","state","staging","backups","staging/incoming"):
+                (private/d).mkdir(mode=0o700)
+            control=private/"control"
+            state=private/"state"
+            incoming=private/"staging/incoming"
+            put(state/"deploy.lock",b"")
+            put(state/"application.lock",b"")
+            put(state/"application.pause",b"sandbox-paused\n")
+            put(state/"request-ledger.json",json.dumps({"schema":1,"highest_sequence":0,"request_id":None,
+                "status":"idle","manifest_sha256":None,"commit":None}).encode())
+            put(control/"deploy-signing-public.pem",pub.read_bytes())
+            for source in (signed/"request.json",signed/"request.sig",manifest,self.out/"runtime.tar.gz"):
+                put(incoming/source.name,source.read_bytes())
+            obsolete=app/"app/Obsolete.php"
+            policy=app/"app/Policies/SamplePolicy.php"
+            put(policy,b"legacy policy",0o640)
+            put(obsolete,b"legacy code",0o644)
+            put(app/"vendor/legacy/file.php",b"old dependency",0o644)
+            put(app/".env",b"synthetic secret")
+            put(app/"public/img/users/photo.jpg",b"synthetic photo")
+            put(app/"storage/logs/private.log",b"synthetic data")
+            put(app/"public/.htaccess",b"server rules")
+            put(app/"public/server-verification.txt",b"preserve local")
+            before=snapshot()
+            prefix=[php,"-d","disable_functions=proc_open"]
+            run(prefix+[str(deploy/"prepare-release.php"),"--private-root",str(private),"--app-root",str(app),"--local-input"],0)
+            stage=private/"staging"/("verified-"+request["request_id"])/"runtime"
+            ledger=(state/"request-ledger.json").read_bytes()
+            args=prefix+[str(deploy/"plan-ftp-overlay.php"),"--app-root",str(app),"--stage-root",str(stage),
+                "--manifest",str(manifest),"--manifest-sha256",digest,"--expected-sha",self.sha]
+            plan=json.loads(run(args,0).stdout)
+            decisions=[]
+            for path in plan["unmanaged_review"]+plan["unmanaged_root_review"]:
+                if path in ("app/Obsolete.php","vendor/legacy/file.php"):
+                    decisions.append({"path":path,"action":"quarantine","sha256":hashlib.sha256((app/path).read_bytes()).hexdigest()})
+                else:
+                    decisions.append({"path":path,"action":"preserve"})
+            review=control/"bootstrap-review.json"
+            put(review,json.dumps({"schema":1,"review_sha256":plan["review_sha256"],
+                "backup_sha256":"a"*64,"decisions":decisions}).encode())
+            approved=json.loads(run(args+["--bootstrap-review",str(review)],0).stdout)
+            approval=hashlib.sha256((json.dumps(approved,separators=(",",":"),ensure_ascii=True)+"\n").encode()).hexdigest()
+            put(control/"overlay-approval.json",json.dumps({"schema":1,"request_id":request["request_id"],
+                "plan_sha256":approval}).encode())
+            rehearse=prefix+[str(deploy/"rehearse-overlay.php"),"--sandbox-root",str(sandbox)]
+            root=private/"backups"/("overlay-"+request["request_id"])
+            put(policy,b"unapproved change",0o640)
+            run(rehearse+["--apply"],1)
+            self.assertFalse(root.exists())
+            put(policy,b"legacy policy",0o640)
+            with (state/"application.lock").open("rb") as lock:
+                fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
+                run(rehearse+["--apply"],1)
+            self.assertEqual(before,snapshot())
+            self.assertFalse(root.exists())
+            run(rehearse+["--apply"]+(["--interrupt-after","2"] if interruption else []),75 if interruption else 0)
+            phase=lambda:json.loads((root/"phase.json").read_text())["phase"]
+            self.assertEqual("applying" if interruption else "applied",phase())
+            self.assertNotEqual(before,snapshot())
+            for name in (".env","public/img/users/photo.jpg","storage/logs/private.log","public/.htaccess","public/server-verification.txt"):
+                self.assertEqual(before[name],snapshot()[name])
+            run(rehearse+["--apply"],1)
+            if not interruption:
+                for f in json.loads(manifest.read_text())["files"]:
+                    target=app/f["path"]
+                    self.assertEqual(f["sha256"],hashlib.sha256(target.read_bytes()).hexdigest())
+                    self.assertEqual(int(f["mode"],8),target.stat().st_mode & 0o7777)
+                self.assertFalse(obsolete.exists())
+            # Unapproved drift or a damaged backup blocks rollback before changing any path.
+            current=snapshot()
+            old=policy.read_bytes(); mode=policy.stat().st_mode & 0o7777
+            put(policy,b"manual edit",mode)
+            drift=snapshot()
+            run(rehearse+["--rollback"],1)
+            self.assertEqual(drift,snapshot())
+            put(policy,old,mode)
+            self.assertEqual(current,snapshot())
+            backup=root/"files"/hashlib.sha256(b"app/Policies/SamplePolicy.php").hexdigest()
+            saved=backup.read_bytes()
+            put(backup,b"damaged backup")
+            run(rehearse+["--rollback"],1)
+            self.assertEqual(current,snapshot())
+            put(backup,saved)
+            run(rehearse+["--rollback","--interrupt-after","1"],75)
+            self.assertEqual("rolling_back",phase())
+            run(rehearse+["--rollback"],0)
+            self.assertEqual("rolled_back",phase())
+            self.assertEqual(before,snapshot())
+            run(rehearse+["--rollback"],0)
+            self.assertEqual(before,snapshot())
+            self.assertEqual(ledger,(state/"request-ledger.json").read_bytes())
+
     def test_php_preparation_auth_replay_and_archive_safety(self):
         php=shutil.which("php")
         if not php:
