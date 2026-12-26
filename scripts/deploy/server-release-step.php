@@ -5,7 +5,7 @@ declare(strict_types=1);
 if (PHP_SAPI!=='cli') exit(64);
 umask(0077); ini_set('display_errors','0'); ini_set('log_errors','0');
 foreach (['runtime-validation','request-validation','private-release-state','overlay-planning','overlay-transaction',
-    'verified-overlay','migration-gate','lifecycle','laravel-lifecycle','server-adapter'] as $f) require __DIR__.'/'.$f.'.php';
+    'verified-overlay','migration-gate','lifecycle','laravel-lifecycle','server-adapter','retention','retention-history'] as $f) require __DIR__.'/'.$f.'.php';
 
 function serverJson(string $path,int $limit=MAX_MANIFEST): array {
     strictPrivateFile($path);
@@ -90,13 +90,21 @@ $locks=[];
 try {
     if ($argc!==4) bad();
     [$script,$action,$app,$private]=$argv;
-    $allowed=['begin','close','precheck','overlay','migrate','config-clear','route-clear','view-clear','internal','open','external','finish','fail','watchdog','status'];
+    $allowed=['begin','close','precheck','overlay','migrate','config-clear','route-clear','view-clear','internal','open','external','finish','fail','watchdog','status','retention'];
     if (!in_array($action,$allowed,true) || realpath($app)!==$app || $app==='/' || $private=== '/' || under($app,$private) || under($private,$app)) bad();
     $private=privateDir($private); $control=privateDir($private.'/control'); $state=privateDir($private.'/state');
     if (realpath(__DIR__)!==$control) bad();
     $locks[]=inheritedLock(8,$state.'/deploy.lock');
-    if ($action!=='status') $locks[]=inheritedLock(9,$state.'/application.lock');
+    if (!in_array($action,['status','retention'],true)) $locks[]=inheritedLock(9,$state.'/application.lock');
     $ledgerPath=$state.'/request-ledger.json'; strictPrivateFile($ledgerPath); $ledger=readLedger($ledgerPath);
+    if ($action==='retention') {
+        serverMarker($control.'/retention.enabled',"restored-archive-only-v1\n",false);
+        $now=time();
+        $history=releaseRetentionHistory($state,$ledger,$now);
+        $count=pruneRetired($private,$history,$ledger['request_id'],$now);
+        echo "Retention completed: ".$count." entries removed.\n";
+        exit(0);
+    }
     if ($ledger['status']==='idle' && $action==='status') {
         echo txJson(['schema'=>1,'ready'=>false,'phase'=>'idle','request_id'=>null,'tag'=>null,'commit'=>null]); exit(0);
     }
@@ -151,6 +159,7 @@ try {
         else { strictPrivateFile($file); $frozen[$name]=hash_file('sha256',$file); if (!isSha($frozen[$name])) bad(); }
     }
     if ($action==='begin') {
+        privateDir($state.'/history'); privateDir($state.'/restore-attestations');
         if ($life!==null || txStat($contextPath)!==false || txStat($pause)!==false || txStat($web)!==false) bad();
         $ctx=verifiedOverlay($private,$app,$ledger,$policy,true);
         [$plan,]=approvedOverlayPlan($private,$app,$ctx,$policy,$device,$approval['max_private_kib']);
@@ -240,6 +249,7 @@ try {
             'manifest_sha256'=>$ledger['manifest_sha256'],'tag'=>$manifest['tag']]),txStat($receipt)!==false);
         serverUnmark($pause,"deployment-paused\n");
         lifecycleRecord($path,$ledger,'succeeded',$boundary,false,$manifest['tag']);
+        recordReleaseSuccess($state,$ledger,time());
         persistLedger($ledgerPath,['sequence'=>$ledger['highest_sequence'],'request_id'=>$ledger['request_id'],
             'manifest_sha256'=>$ledger['manifest_sha256'],'commit'=>$ledger['commit']],'resolved');
     }

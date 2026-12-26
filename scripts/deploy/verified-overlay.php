@@ -41,8 +41,9 @@ function verifiedOverlay(string $private,string $app,array $ledger,array $policy
         $review=null;
     } else { if ($production && txStat($private.'/state/current-release.json')!==false) bad(); $prior=null; strictPrivateFile($review); }
     $approval=$control.'/overlay-approval.json';
-    $replan=static function() use ($app,$stage,$prepared,$r,$policy,$prior,$review,$approval): array {
-        $p=buildOverlayPlan($app,$stage,$prepared.'/manifest.json',$r['manifest_sha256'],$r['commit'],$policy,$prior,$review);
+    $draftPlan=static fn()=>buildOverlayPlan($app,$stage,$prepared.'/manifest.json',$r['manifest_sha256'],$r['commit'],$policy,$prior,$review);
+    $replan=static function() use ($draftPlan,$r,$approval): array {
+        $p=$draftPlan();
         strictPrivateFile($approval);
         $a=json_decode(boundedRegular($approval,4096),true,16,JSON_THROW_ON_ERROR);
         if (!is_array($a) || !exactKeys($a,['schema','request_id','plan_sha256'])
@@ -50,7 +51,7 @@ function verifiedOverlay(string $private,string $app,array $ledger,array $policy
             || $a['plan_sha256']!==hash('sha256',txJson($p))) bad();
         return $p;
     };
-    return ['request'=>$r,'files'=>$files,'stage'=>$stage,'replan'=>$replan];
+    return ['request'=>$r,'files'=>$files,'stage'=>$stage,'replan'=>$replan,'draft_plan'=>$draftPlan];
 }
 function approvedOverlayPlan(string $private,string $app,array $context,array $policy,int $device,int $cap): array {
     $files=$context['files']; $replan=$context['replan'];

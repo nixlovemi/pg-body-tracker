@@ -80,6 +80,73 @@ class PackageTest(unittest.TestCase):
     def make(self, out=None, tag="fixture-1", sha=None):
         return P.package(self.root, out or self.out, tag, sha or self.sha)
 
+    def test_independent_publisher_rechecks_archive_and_tag(self):
+        helper = Path(__file__).resolve().parents[1] / "verify-release-package.py"
+        self.make()
+        cmd = ["python3", str(helper), "--repo", str(self.root), "--package", str(self.out),
+               "--tag", "fixture-1", "--sha", self.sha]
+        self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+        archive = self.out / "runtime.tar.gz"
+        archive.write_bytes(archive.read_bytes() + b"tamper")
+        self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+
+    def test_publisher_rejects_resealed_source_tamper(self):
+        helper = Path(__file__).resolve().parents[1] / "verify-release-package.py"
+        self.make()
+        manifest = self.out / "manifest.json"
+        archive = self.out / "runtime.tar.gz"
+        m = json.loads(manifest.read_bytes())
+        other = self.out.parent / "tampered.tar.gz"
+        with tarfile.open(archive, "r:gz") as original, tarfile.open(other, "w:gz", format=tarfile.USTAR_FORMAT) as new:
+            for member in original:
+                data = original.extractfile(member).read()
+                if member.name == "app/Policies/SamplePolicy.php":
+                    data = b"tampered"
+                    member.size = len(data)
+                    entry = next(f for f in m["files"] if f["path"] == member.name)
+                    entry.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+                new.addfile(member, io.BytesIO(data))
+        other.replace(archive)
+        m["archive"].update(size=archive.stat().st_size, sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
+                            expanded_size=sum(f["size"] for f in m["files"]))
+        manifest.write_bytes(P.json_bytes(m))
+        result = subprocess.run(["python3", str(helper), "--repo", str(self.root), "--package", str(self.out),
+                                 "--tag", "fixture-1", "--sha", self.sha], capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_status_requires_exact_request_and_rejects_stale_success(self):
+        spec = importlib.util.spec_from_file_location("wait_status", Path(__file__).resolve().parents[1] / "wait-deploy-status.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        expected = dict(request_id="11111111-1111-4111-8111-111111111111",sequence=3,tag="v3",
+                        commit="a"*40,manifest_sha256="b"*64)
+        good = dict(schema=1,ready=True,**expected)
+        self.assertTrue(mod.compare(good, expected))
+        self.assertFalse(mod.compare(dict(good,sequence=2),expected))
+        self.assertFalse(mod.compare(dict(schema=1,ready=False,**dict.fromkeys(mod.FIELDS)),expected))
+        for key,value in [("commit","c"*40),("request_id","wrong"),("tag","v4"),("manifest_sha256","d"*64),("sequence",4)]:
+            with self.assertRaises(ValueError):
+                mod.compare(dict(good,**{key:value}),expected)
+        with self.assertRaises(ValueError):
+            mod.compare(dict(good,private_path="/secret"),expected)
+        with self.assertRaises(ValueError):
+            mod.wait(expected,"a"*64,"https://wrong.invalid/api/v1/deploy/status",1)
+
+    def test_php_phase3f_history_and_authenticated_status(self):
+        php = shutil.which("php")
+        if not php:
+            if os.environ.get("REQUIRE_REAL_PHP") == "1":
+                self.fail("CI requires PHP CLI")
+            self.skipTest("PHP CLI not installed")
+        private = self.root.parent / "private-phase3f"
+        app = self.root.parent / "app-phase3f"
+        private.mkdir(mode=0o700)
+        app.mkdir()
+        fixture = Path(__file__).resolve().parent / "fixtures/deploy-phase3f.php"
+        result = subprocess.run([php,"-d","disable_functions=proc_open",str(fixture),str(private),str(app)],capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(result.stdout.strip(),"fixture ok")
+
     def test_complete_managed_runtime_preserves_data(self):
         self.make()
         m = json.loads((self.out / "manifest.json").read_text())

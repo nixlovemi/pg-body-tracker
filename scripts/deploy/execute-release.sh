@@ -7,7 +7,7 @@ umask 077
 reject() { printf '%s\n' 'Deployment launcher rejected; inspect private state.' >&2; exit 1; }
 [[ $# == 4 ]] || reject
 action=$1 app=$2 private=$3 php=$4
-[[ "$action" =~ ^(apply|watchdog|status)$ && "$app" == /* && "$private" == /* && "$php" == /* && -x "$php" ]] || reject
+[[ "$action" =~ ^(apply|watchdog|status|retention)$ && "$app" == /* && "$private" == /* && "$php" == /* && -x "$php" ]] || reject
 [[ "$app" == "$(cd -P -- "$app" && pwd -P)" && "$private" == "$(cd -P -- "$private" && pwd -P)" ]] || reject
 [[ "$app" != / && "$private" != / && "$app" != "$private" && "$app" != "$private/"* && "$private" != "$app/"* ]] || reject
 control=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || reject
@@ -22,7 +22,7 @@ exec 8< "$private/state/deploy.lock"
 [[ "$(stat -Lc '%d:%i' -- /proc/self/fd/8)" == "$(stat -c '%d:%i' -- "$private/state/deploy.lock")" ]] || reject
 if ! flock -x -n 8; then reject; fi
 # Status only uses deployment lock; no application mutation.
-if [[ "$action" != status ]]; then
+if [[ "$action" != status && "$action" != retention ]]; then
     exec 9< "$private/state/application.lock"
     [[ "$(stat -Lc '%d:%i' -- /proc/self/fd/9)" == "$(stat -c '%d:%i' -- "$private/state/application.lock")" ]] || reject
     if ! flock -x -n 9; then reject; fi

@@ -1,6 +1,6 @@
-# Candidate ONLY — not in .github/workflows, never registered or run.
-# No release creation, signing, secrets, branch writes or production dispatch.
-name: Prepare existing tag (candidate)
+# Candidate ONLY; intentionally NOT registered in .github/workflows.
+# Install only after 3G host acceptance and protected environment setup.
+name: Publish existing verified tag
 on:
   workflow_dispatch:
     inputs:
@@ -8,19 +8,30 @@ on:
         description: Existing tag on main
         type: string
         required: true
+      sequence:
+        description: Next server ledger sequence (first release = 1)
+        type: number
+        required: true
+      backup_confirmed:
+        description: Confirm reviewed, restored external backups and maintenance window
+        type: boolean
+        required: true
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: pgbt-tag-preview
+  group: pgbt-production-publication
   cancel-in-progress: false
 jobs:
   package:
-    if: github.repository == 'nixlovemi/pg-body-tracker' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    if: github.repository == 'nixlovemi/pg-body-tracker' && github.ref == 'refs/heads/main' && inputs.backup_confirmed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      sha: ${{ steps.gate.outputs.sha }}
     steps:
       - name: Checkout trusted control
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -33,32 +44,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ && "$TAG" != *..* && "$TAG" != *.lock ]]
-          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
-          git fetch origin "refs/tags/$TAG:refs/tags/$TAG"
-          SHA=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
-          [[ "$SHA" =~ ^[a-f0-9]{40}$ ]]
-          git merge-base --is-ancestor "$SHA" refs/remotes/origin/main
-          # Never trust a historical tag with weaker CI workflow than the reviewed controller.
-          git show "$SHA:.github/workflows/ci-tests.yml" > "$RUNNER_TEMP/tag-ci.yml"
-          cmp .github/workflows/ci-tests.yml "$RUNNER_TEMP/tag-ci.yml"
-          gh api "repos/nixlovemi/pg-body-tracker/actions/workflows/ci-tests.yml/runs?event=push&branch=main&head_sha=$SHA&per_page=100" > "$RUNNER_TEMP/runs.json"
-          read -r RUN ATTEMPT < <(python3 scripts/verify-deploy-ci.py --sha "$SHA" --runs "$RUNNER_TEMP/runs.json")
-          gh api "repos/nixlovemi/pg-body-tracker/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json"
-          python3 scripts/verify-deploy-ci.py --sha "$SHA" --runs "$RUNNER_TEMP/runs.json" --jobs "$RUNNER_TEMP/jobs.json"
+          SHA=$(bash scripts/verify-tag-ci.sh "$TAG")
           git worktree add --detach "$RUNNER_TEMP/tag-source" "$SHA"
           printf 'sha=%s\n' "$SHA" >> "$GITHUB_OUTPUT"
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
       - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a
         with:
           php-version: '8.3'
           extensions: mbstring, xml, ctype, json, tokenizer, pdo_mysql, bcmath, fileinfo, curl, gd, exif, dom, openssl
           coverage: none
-      - name: Build the exact tagged runtime without production secrets
+      - name: Build exact tagged runtime without production secrets
         env:
           TAG: ${{ inputs.tag }}
           SHA: ${{ steps.gate.outputs.sha }}
@@ -70,11 +69,48 @@ jobs:
           npm run production
           composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction --no-progress
           composer check-platform-reqs --no-dev
-          test "$(git rev-parse HEAD)" = "$SHA"
-          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$SHA"
           python3 "$GITHUB_WORKSPACE/scripts/deploy-tag-package.py" --checkout "$PWD" --out "$RUNNER_TEMP/runtime" --tag "$TAG" --sha "$SHA"
-      # Deliberately no upload, signing or release publication here.
-      # Before activation: pin all actions to reviewed immutable commit SHAs,
-      # add separate protected environment publishing job with least permission,
-      # independently reverify package, CI, tag and release asset uniqueness,
-      # then sign request using dedicated secret, atomically publish request ref.
+      - name: Transfer only verified runtime
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: runtime-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/runtime/manifest.json
+            ${{ runner.temp }}/runtime/runtime.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  publish:
+    if: github.repository == 'nixlovemi/pg-body-tracker' && github.ref == 'refs/heads/main' && inputs.backup_confirmed
+    needs: package
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Checkout trusted control only
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download runtime from same execution
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: runtime-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime
+      - name: Reverify CI and package, publish, sign and confirm
+        env:
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ needs.package.outputs.sha }}
+          SEQUENCE: ${{ inputs.sequence }}
+          GH_TOKEN: ${{ github.token }}
+          PGBT_BACKUP_CONFIRMED: ${{ inputs.backup_confirmed }}
+          PGBT_DEPLOY_PUBLICATION_ENABLED: ${{ vars.PGBT_DEPLOY_PUBLICATION_ENABLED }}
+          PGBT_DEPLOY_SIGNING_PRIVATE_KEY: ${{ secrets.PGBT_DEPLOY_SIGNING_PRIVATE_KEY }}
+          PGBT_DEPLOY_STATUS_TOKEN: ${{ secrets.PGBT_DEPLOY_STATUS_TOKEN }}
+          PGBT_DEPLOY_STATUS_URL: ${{ vars.PGBT_DEPLOY_STATUS_URL }}
+        shell: bash
+        run: bash scripts/publish-deploy-request.sh "$TAG" "$SHA" "$SEQUENCE" "$RUNNER_TEMP/runtime"
