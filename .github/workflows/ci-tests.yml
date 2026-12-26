@@ -187,7 +187,7 @@ jobs:
         run: python3 scripts/tests/test_legacy_web_boundary.py -v
 
   frontend_build_preview:
-    name: Laravel Mix build preview
+    name: Runtime package preview (no publication)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -196,12 +196,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-      # Temporary candidate only: actual packaging rejects tags without a tracked lock.
-      - name: Prepare lock candidate if absent
-        run: |
-          if [ ! -f package-lock.json ]; then
-            npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-          fi
       - name: Build from lock
         run: |
           npm ci --no-audit --no-fund
@@ -209,10 +203,22 @@ jobs:
           test -f public/js/app.js
           test -f public/css/app.css
           test -f public/mix-manifest.json
-      - name: Upload frontend lock candidate (no runtime artifacts)
-        uses: actions/upload-artifact@v4
+      - name: Setup PHP for production dependency packaging
+        uses: shivammathur/setup-php@v2
         with:
-          name: npm-lock-candidate
-          path: package-lock.json
-          if-no-files-found: error
-          retention-days: 1
+          php-version: '8.3'
+          extensions: mbstring, xml, ctype, json, tokenizer, pdo_mysql, bcmath, fileinfo, curl, gd, exif, dom, openssl
+          coverage: none
+      - name: Install locked production dependencies
+        run: |
+          composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction --no-progress
+          composer check-platform-reqs --no-dev
+      - name: Seal and verify full runtime in disposable CI workspace
+        run: |
+          # A local, ephemeral validation ref, never pushed or exposed as a deployment request.
+          SHA="$(git rev-parse HEAD)"
+          PREVIEW_TAG="ci-preview-${SHA:0:12}"
+          git tag "$PREVIEW_TAG" "$SHA"
+          python3 scripts/deploy-tag-package.py --checkout "$PWD" --out "$RUNNER_TEMP/pgbt-runtime-preview" --tag "$PREVIEW_TAG" --sha "$SHA"
+          git tag -d "$PREVIEW_TAG"
+          # No artifact upload; production package workflow remains unimplemented.
