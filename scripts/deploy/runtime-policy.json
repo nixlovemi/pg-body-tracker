@@ -7,6 +7,7 @@
     "scripts/engagement-dispatch.php", "scripts/patient-insights-snapshot.php",
     "scripts/pdf-cache-cleanup.php", "scripts/pdf-cache-dispatch.php"
   ],
+  "cron_entrypoint_pattern": "^scripts/cron/[a-z][a-z0-9-]*[.]php$",
   "build_required": ["public/js/app.js", "public/css/app.css", "public/mix-manifest.json"],
   "build_optional": ["public/js/app.js.LICENSE.txt", "public/css/app.css.LICENSE.txt"],
   "protected_prefixes": [

@@ -45,7 +45,8 @@ def valid_path(path):
 
 def source_allowed(path):
     return (not protected(path) and not any(c.startswith(".") for c in path.split("/"))
-            and (path in POLICY["source_files"] or any(under(path, p) for p in POLICY["source_prefixes"])))
+            and (path in POLICY["source_files"] or re.fullmatch(POLICY["cron_entrypoint_pattern"], path)
+                 or any(under(path, p) for p in POLICY["source_prefixes"])))
 
 
 def managed(path):

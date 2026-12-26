@@ -40,6 +40,8 @@ class PackageTest(unittest.TestCase):
         self.write("public/sitemap.xml", "tracked but preserve")
         self.write("public/img/users/old.jpg", "photo-like synthetic")
         self.write("storage/app/.gitignore", "data folder")
+        self.write("scripts/cron/new-task.php", "future runtime cron")
+        self.write("scripts/cron/README.md", "not runtime")
         self.write("tests/Example.php", "dev only")
         self.write("database/seeders/Example.php", "seed excluded")
         self.git("add", ".")
@@ -81,14 +83,14 @@ class PackageTest(unittest.TestCase):
             files = {f.name: f for f in t.getmembers()}
             self.assertEqual(set(files), {f["path"] for f in m["files"]})
             for p in ["app/Policies/SamplePolicy.php", "app/Http/Middleware/SampleMiddleware.php",
-                      "public/template/asset.css", "scripts/email-queue-dispatch.php",
+                      "public/template/asset.css", "scripts/email-queue-dispatch.php", "scripts/cron/new-task.php",
                       "vendor/autoload.php", "resources/views/layout/partials/google-analytics.blade.php"]:
                 self.assertIn(p, files)
             self.assertEqual(0o755, files["vendor/fixture/runtime/tool"].mode)
             for p in [".env", ".htaccess", "public/.htaccess", "public/sitemap.xml",
                       "public/img/users/old.jpg", "public/img/users/new.jpg", "public/uploads/new.jpg",
                       "public/storage/private.txt", "storage/logs/private.log", "bootstrap/cache/config.php",
-                      "public/untracked.txt", "scripts/server-only.php", "tests/Example.php",
+                      "public/untracked.txt", "scripts/server-only.php", "scripts/cron/README.md", "tests/Example.php",
                       "database/seeders/Example.php"]:
                 self.assertNotIn(p, files)
 
@@ -171,6 +173,7 @@ class PackageTest(unittest.TestCase):
         live("app/Obsolete.php", "stale code")
         live("app/Changed.php", "manual change")
         live("app/ServerOnly.php", "unknown local code")
+        live("private-server-file.txt", "synthetic server extra")
         live("public/img/users/patient.jpg", "synthetic photo")
         live(".env", "synthetic config")
         live("public/.htaccess", "server rules")
@@ -196,6 +199,36 @@ class PackageTest(unittest.TestCase):
         self.assertNotIn("public/img/users/patient.jpg", json.dumps(first))
         self.assertNotIn("storage/logs/private.log", json.dumps(first))
         self.assertFalse(first["deployment_authorized"])
+        self.assertIn("private-server-file.txt", first["unmanaged_root_review"])
+        self.assertEqual(hashlib.sha256(b"old policy").hexdigest(),first["preimages"]["app/Policies/SamplePolicy.php"]["sha256"])
+        self.assertEqual("missing",first["preimages"]["app/Http/Middleware/SampleMiddleware.php"]["kind"])
+        review = self.out.parent / "review.json"
+        decisions = [{"path":p,"action":"preserve"} for p in first["unmanaged_review"]+first["unmanaged_root_review"]]
+        for d in decisions:
+            if d["path"] == "app/Obsolete.php":
+                d.update(action="quarantine",sha256=hashlib.sha256(b"stale code").hexdigest())
+        approved = {"schema":1,"review_sha256":first["review_sha256"],"backup_sha256":"a"*64,"decisions":decisions}
+        review.write_text(json.dumps(approved))
+        reviewed = plan(["--bootstrap-review",str(review)])
+        self.assertTrue(reviewed["bootstrap_review_verified"])
+        self.assertFalse(reviewed["deployment_authorized"])
+        self.assertIn("app/Obsolete.php",reviewed["bootstrap_quarantine_preimages"])
+        def reject_review():
+            self.assertNotEqual(0,subprocess.run(args+["--bootstrap-review",str(review)],capture_output=True).returncode)
+        review.write_text(json.dumps({**approved,"decisions":decisions[:-1]}))
+        reject_review()
+        review.write_text(json.dumps(approved))
+        live("app/Obsolete.php","new manual change")
+        reject_review()
+        live("app/Obsolete.php","stale code")
+        live("app/Policies/SamplePolicy.php","new manual change")
+        reject_review()
+        live("app/Policies/SamplePolicy.php","old policy")
+        live("vendor/unreviewed.php","legacy dependency")
+        reject_review()
+        (app/"vendor/unreviewed.php").unlink()
+        (app/"vendor").rmdir()
+        
         previous = json.loads(manifest.read_bytes())
         def entry(name, content):
             b = content.encode()

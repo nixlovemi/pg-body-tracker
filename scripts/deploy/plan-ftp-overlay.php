@@ -26,6 +26,7 @@ function protectedPath(string $p, array $policy): bool {
 function managedPath(string $p, array $policy): bool {
     if (!safePath($p) || protectedPath($p, $policy)) return false;
     if (under($p, 'vendor')) return true;
+    if (preg_match('~'.$policy['cron_entrypoint_pattern'].'~D', $p) === 1) return true;
     if (in_array($p, $policy['source_files'], true) ||
         in_array($p, $policy['build_required'], true) ||
         in_array($p, $policy['build_optional'], true)) return true;
@@ -90,7 +91,7 @@ function inspect(string $root, string $path): array {
                 || $st['size'] > 128*1024**2) return ['kind'=>'unsafe'];
             $hash = hash_file('sha256', $p);
             if ($hash === false) return ['kind'=>'unsafe'];
-            return ['kind'=>'file','size'=>$st['size'],'sha256'=>$hash,'executable'=>($st['mode'] & 0111) !== 0];
+            return ['kind'=>'file','size'=>$st['size'],'sha256'=>$hash,'mode'=>sprintf('%04o',$st['mode'] & 07777),'executable'=>($st['mode'] & 0111) !== 0];
         }
     }
     bad();
@@ -118,7 +119,7 @@ function scan(string $root, string $relative, array $policy, array &$names, int 
 }
 
 try {
-    $opts = getopt('', ['app-root:', 'stage-root:', 'manifest:', 'manifest-sha256:', 'expected-sha:', 'previous-manifest:']);
+    $opts = getopt('', ['app-root:', 'stage-root:', 'manifest:', 'manifest-sha256:', 'expected-sha:', 'previous-manifest:', 'bootstrap-review:']);
     foreach (['app-root','stage-root','manifest','manifest-sha256','expected-sha'] as $k)
         if (!isset($opts[$k]) || !is_string($opts[$k])) bad();
     if (!isSha($opts['manifest-sha256']) || !isSha($opts['expected-sha'],40)) bad();
@@ -134,10 +135,13 @@ try {
     if (array_diff_key($new,$stageNames) || array_diff_key($stageNames,$new)) bad();
     $plan = ['schema'=>1,'commit'=>$m['commit'],'first_bootstrap'=>!isset($opts['previous-manifest']),
         'create'=>[], 'replace'=>[], 'unchanged'=>[], 'review_conflicts'=>[],
-        'quarantine_candidates'=>[], 'unmanaged_review'=>[], 'deployment_authorized'=>false];
+        'quarantine_candidates'=>[], 'unmanaged_review'=>[], 'unmanaged_root_review'=>[],
+        'manifest_sha256'=>$opts['manifest-sha256'], 'preimages'=>[], 'deployment_authorized'=>false];
     foreach ($new as $path=>$entry) {
         if (!matches(inspect($stage,$path),$entry)) bad();
         $actual = inspect($app,$path);
+        // Bind the private review to the exact prior state, including intended absences.
+        $plan['preimages'][$path] = $actual;
         if ($actual['kind'] === 'unsafe') $plan['review_conflicts'][] = $path;
         elseif ($actual['kind'] === 'missing') $plan['create'][] = $path;
         elseif (matches($actual,$entry) && ($entry['mode'] !== '0755' || $actual['executable']))
@@ -148,6 +152,7 @@ try {
     }
     foreach (array_diff_key($previous,$new) as $path=>$entry) {
         $actual = inspect($app,$path);
+        $plan['preimages'][$path] = $actual;
         if ($actual['kind'] === 'missing') continue;
         if (matches($actual,$entry)) $plan['quarantine_candidates'][] = $path;
         else $plan['review_conflicts'][] = $path;
@@ -157,8 +162,62 @@ try {
     foreach (array_merge($policy['source_prefixes'], ['vendor','scripts']) as $prefix)
         scan($app,$prefix,$policy,$names,$count,false);
     $plan['unmanaged_review'] = array_keys(array_diff_key($names,$new,$previous));
-    foreach (['create','replace','unchanged','review_conflicts','quarantine_candidates','unmanaged_review'] as $k)
+    // The root may contain local entrypoints, logs or backups outside managed trees.
+    // Report names only, without recursively traversing unrelated root directories.
+    $knownRoots = [];
+    foreach (array_merge($policy['source_prefixes'], $policy['source_files'], ['vendor','scripts']) as $p)
+        $knownRoots[explode('/', $p)[0]] = true;
+    $rootItems = scandir($app);
+    if ($rootItems === false) bad();
+    foreach ($rootItems as $name)
+        if ($name !== '.' && $name !== '..' && !isset($knownRoots[$name]) && !protectedPath($name,$policy))
+            $plan['unmanaged_root_review'][] = $name;
+    // database outside migrations and any siblings of managed nested prefixes.
+    $db = $app.'/database';
+    if (is_dir($db) && !is_link($db)) {
+        $items = scandir($db);
+        if ($items === false) bad();
+        foreach ($items as $name)
+            if (!in_array($name,['.','..','migrations'],true) && !protectedPath('database/'.$name,$policy))
+                $plan['unmanaged_root_review'][] = 'database/'.$name;
+    }
+    ksort($plan['preimages'], SORT_STRING);
+    foreach (['create','replace','unchanged','review_conflicts','quarantine_candidates','unmanaged_review','unmanaged_root_review'] as $k)
         sort($plan[$k], SORT_STRING);
+    $plan['review_sha256'] = hash('sha256', json_encode($plan, JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES));
+    if (isset($opts['bootstrap-review'])) {
+        if (!$plan['first_bootstrap'] || $plan['review_conflicts']) bad();
+        $review = jsonFile($opts['bootstrap-review']);
+        if (($review['schema'] ?? null) !== 1
+            || ($review['review_sha256'] ?? null) !== $plan['review_sha256']
+            || !isSha($review['backup_sha256'] ?? null)
+            || !is_array($review['decisions'] ?? null) || !array_is_list($review['decisions'])) bad();
+        $unknown = array_fill_keys(array_merge($plan['unmanaged_review'],$plan['unmanaged_root_review']),true);
+        $seen = []; $quarantine = [];
+        foreach ($review['decisions'] as $decision) {
+            $path = $decision['path'] ?? null;
+            if (!is_string($path) || !isset($unknown[$path]) || isset($seen[$path])) bad();
+            $seen[$path] = true;
+            $action = $decision['action'] ?? null;
+            if ($action === 'preserve') {
+                // Vendor must match the package; legacy dependency extras cannot remain silently.
+                if (under($path,'vendor') || count($decision) !== 2) bad();
+            } elseif ($action === 'quarantine') {
+                if (count($decision) !== 3 || !managedPath($path,$policy)
+                    || !isSha($decision['sha256'] ?? null)) bad();
+                $actual = inspect($app,$path);
+                if ($actual['kind'] !== 'file' || !hash_equals($decision['sha256'],$actual['sha256'])) bad();
+                $quarantine[$path] = $actual;
+            } else bad();
+        }
+        if (array_diff_key($unknown,$seen)) bad();
+        ksort($quarantine,SORT_STRING);
+        $plan['bootstrap_review_verified'] = true;
+        $plan['bootstrap_backup_sha256'] = $review['backup_sha256'];
+        $plan['bootstrap_review_sha256'] = hash_file('sha256',$opts['bootstrap-review']);
+        $plan['bootstrap_quarantine_preimages'] = $quarantine;
+        // Digest binds operator's review, not proof of backup restoration or authority to deploy.
+    }
     // Private stdout: never post this result or local names to GitHub.
     echo json_encode($plan, JSON_THROW_ON_ERROR|JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES), "\n";
 } catch (Throwable $e) {

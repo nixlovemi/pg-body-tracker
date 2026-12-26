@@ -22,7 +22,7 @@ Tornar rotina, fila e recuperação reproduzíveis em produção sem depender de
 ## Implementação
 
 1. Inventariar scripts, frequência, duração, entradas e dono operacional de cada rotina.
-2. Escolher scheduler único ou manter agendador externo com manifesto versionado; impedir sobreposição e duplicação.
+2. PGBT-009 define um guard privado estável de cron (lock compartilhado, marcador de pausa, drain sob lock exclusivo); novos jobs rastreados em scripts/cron/<nome>.php entram automaticamente no pacote. Agendar pelo mesmo guard sem mudar a CI; migrar todos os comandos existentes uma única vez em janela aprovada. Avaliar Laravel Scheduler único, com execução síncrona sob guard e frequência versionada, em etapa posterior; manter fuso e impedir sobreposição/duplicação.
 3. Definir processos permanentes de fila, reinício após deploy, alertas de jobs falhos e retenção dos registros.
 4. Criar runbook de backup, restauração, reprocessamento, rotação de segredo e incidente de dados.
 5. Expor health check operacional que confirme última execução e idade da fila sem revelar dados de pacientes.

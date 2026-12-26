@@ -160,6 +160,7 @@ jobs:
         run: |
           REQUIRE_REAL_PHP=1 python3 scripts/tests/test_deploy_preflight.py -v
           REQUIRE_REAL_PHP=1 python3 scripts/tests/test_deploy_tag_package.py -v
+          REQUIRE_REAL_PHP=1 python3 scripts/tests/test_cron_guard.py -v
           python3 scripts/tests/test_compare_migration_schema.py -v
           docker exec -i -e MYSQL_PWD=github "$MARIADB_CONTAINER" mariadb --user=github --batch --raw --skip-column-names pg_body_tracker_test < scripts/migration-schema-audit.sql > reference-schema.jsonl
           python3 scripts/compare-migration-schema.py reference-schema.jsonl reference-schema.jsonl
