@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import stat
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -77,6 +78,39 @@ class PreflightTest(unittest.TestCase):
         result = self.run_check("--min-free-kib", "9000000")
         self.assertEqual(1, result.returncode)
         self.assertIn("insufficient or unknown", result.stdout)
+
+    def test_private_storage_cap_reached(self):
+        self.stub("du", "printf '4194304\\tfixture\\n'")
+        result = self.run_check()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("cap reached/exceeded", result.stdout)
+
+    def test_private_storage_cap_configurable(self):
+        self.stub("du", "printf '4000\\tfixture\\n'")
+        self.assertEqual(0, self.run_check("--max-private-kib", "5000").returncode)
+        self.assertEqual(1, self.run_check("--max-private-kib", "4000").returncode)
+
+    def test_private_storage_measurement_failure(self):
+        self.stub("du", "printf '1\\tfixture\\n'; exit 1")
+        result = self.run_check()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("usage unknown", result.stdout)
+
+    def test_invalid_private_cap(self):
+        self.assertEqual(64, self.run_check("--max-private-kib", "0").returncode)
+
+    def test_php_without_proc_open_real_cli(self):
+        real = shutil.which("php")
+        if not real:
+            if os.environ.get("REQUIRE_REAL_PHP") == "1":
+                self.fail("CI requires real PHP CLI")
+            self.skipTest("real PHP not installed")
+        import shlex
+        self.stub("php", f'exec {shlex.quote(real)} -d disable_functions=proc_open "$@"')
+        result = self.run_check()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("WARN proc_open unavailable", result.stdout)
+        self.assertIn("PHP runtime screening", result.stdout)
 
     def test_private_missing_does_not_create(self):
         missing = self.root / "missing"

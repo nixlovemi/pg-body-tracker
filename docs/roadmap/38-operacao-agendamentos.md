@@ -13,7 +13,7 @@ Tornar rotina, fila e recuperação reproduzíveis em produção sem depender de
 
 **PGBT-001 (engajamento).** O consumidor CLI da fila `emails`, as reservas por usuário e o cooldown após aceitação SMTP estão implementados. A ativação controlada e a confirmação do piloto permanecem pendentes. [Runbook de produção](../operations/pgbt-001-engagement.md).
 
-**PGBT-009 (deploy por tag).** Fase 1 em andamento: preflight de hospedagem somente leitura e arquitetura de pacotes verificáveis. A automação não está ativa; ensaio, reconciliação do FTP/schema, gate de testes e coordenação das filas são pré-requisitos. [Plano operacional e fases](../operations/pgbt-009-deploy-preflight.md).
+**PGBT-009 (deploy por tag).** Preflight real executado e schema legado reconciliado, com 30 migrations únicas confirmadas pelo operador. Bash + helper PHP sem proc_open; teto inicial de armazenamento privado e política de retenção definidos. Document root não editável: manter layout legado temporariamente e exigir controle de exposição comprovado antes de ativar. A automação não está ativa; ensaio, reconciliação do FTP, gate de testes, retenção efetiva e coordenação das filas são pré-requisitos. [Plano operacional e fases](../operations/pgbt-009-deploy-preflight.md).
 
 ## Arquivos e componentes
 

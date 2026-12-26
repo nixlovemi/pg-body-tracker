@@ -6,17 +6,17 @@ umask 077
 
 usage() {
     cat <<'USAGE'
-Usage: bash deploy-preflight.sh --app-root DIR --document-root DIR --private-root DIR --php BIN [--min-free-kib N]
+Usage: bash deploy-preflight.sh --app-root DIR --document-root DIR --private-root DIR --php BIN [--min-free-kib N] [--max-private-kib N]
 Use the actual DirectAdmin document root and the PHP binary used by cron.
 Exit: 0 = capability checks passed; 1 = blockers; 64 = invalid arguments.
 The report is private; no files, database, cron or application state are changed.
 USAGE
 }
-app='' doc='' private='' php='' minimum=1048576
+app='' doc='' private='' php='' minimum=1048576 maximum=4194304
 while (( $# )); do
     case "$1" in
         --help) usage; exit 0 ;;
-        --app-root|--document-root|--private-root|--php|--min-free-kib)
+        --app-root|--document-root|--private-root|--php|--min-free-kib|--max-private-kib)
             (( $# >= 2 )) && [[ -n "$2" && "$2" != --* ]] || { usage >&2; exit 64; }
             case "$1" in
                 --app-root) app="$2" ;;
@@ -24,13 +24,14 @@ while (( $# )); do
                 --private-root) private="$2" ;;
                 --php) php="$2" ;;
                 --min-free-kib) minimum="$2" ;;
+                --max-private-kib) maximum="$2" ;;
             esac
             shift 2 ;;
         *) usage >&2; exit 64 ;;
     esac
 done
 [[ "$app" == /* && "$doc" == /* && "$private" == /* && -n "$php" &&
-   "$minimum" =~ ^[1-9][0-9]{0,9}$ ]] || { usage >&2; exit 64; }
+   "$minimum" =~ ^[1-9][0-9]{0,9}$ && "$maximum" =~ ^[1-9][0-9]{0,9}$ ]] || { usage >&2; exit 64; }
 
 failures=0
 ok() { printf 'OK %s\n' "$*"; }
@@ -39,9 +40,9 @@ fail() { printf 'FAIL %s\n' "$*"; failures=$((failures + 1)); }
 inside() { [[ "$1" == "$2" || "$2" == / || "$1" == "$2/"* ]]; }
 resolve() { (cd -P -- "$1" 2>/dev/null && pwd -P); }
 
-printf 'PGBT-009 read-only preflight v1\n'
+printf 'PGBT-009 read-only preflight v2\n'
 ok "Bash ${BASH_VERSION}"
-for tool in curl flock df stat awk tar gzip base64 sha256sum openssl; do
+for tool in curl flock df du stat awk tar gzip base64 sha256sum openssl; do
     if command -v "$tool" >/dev/null 2>&1; then ok "command: $tool"; else fail "command missing: $tool"; fi
 done
 if command -v git >/dev/null 2>&1; then ok 'command: git'; else warn 'Git unavailable (optional for package deployment)'; fi
@@ -58,7 +59,10 @@ if command -v "$php" >/dev/null 2>&1; then
         foreach (["ctype","curl","dom","exif","fileinfo","gd","iconv","json","libxml","mbstring","openssl","pcre","PDO","pdo_mysql","tokenizer","xml","zlib"] as $ext) {
             if (!extension_loaded($ext)) $missing[] = $ext;
         }
-        if (!function_exists("proc_open")) $missing[] = "proc_open";
+        // Deployment launches processes in Bash, never in PHP (as in OCITARE UAT).
+        // This does not certify application features that might need subprocesses.
+        if (!function_exists("proc_open")) echo "WARN proc_open unavailable; Bash deploy runner required; validate application subprocess-dependent features separately\n";
+        else echo "OK proc_open available (not required by Bash deploy runner)\n";
         if (!function_exists("flock")) $missing[] = "flock (PHP)";
         if ($missing) echo "Missing runtime capabilities: ", implode(", ", $missing), "\n";
         echo "PCNTL watchdog: ", function_exists("pcntl_alarm") && function_exists("pcntl_async_signals") && function_exists("pcntl_signal") ? "available" : "unavailable", "\n";
@@ -136,6 +140,15 @@ else
             fail "private directory: $label must exist, be owned by cron user, non-symlink, accessible, mode 700"
         fi
     done
+    # Screen the entire private deployment tree, not only known release folders.
+    # No following symlinks, no deletion, no assumed quota. The executor must
+    # reserve space for the incoming archive, expansion, backups and safety margin.
+    used=$(du -sk -- "$private_real" 2>/dev/null | awk 'NR == 1 { print $1 }') || used=''
+    if [[ "$used" =~ ^[0-9]{1,15}$ ]] && (( 10#$used < 10#$maximum )); then
+        ok "private deployment storage: $used KiB used (screening cap $maximum)"
+    else
+        fail "private deployment storage: cap reached/exceeded or usage unknown (cap $maximum KiB)"
+    fi
     # Lock an existing directory descriptor read-only; never create a lock file.
     if ( exec 9< "$private_real" && flock -n 9 ) 2>/dev/null; then ok 'flock read-only descriptor'; else fail 'flock operation failed'; fi
 fi
@@ -150,7 +163,7 @@ for label in application private; do
         fail "$label filesystem: insufficient or unknown available space"
     fi
 done
-warn 'Disk quota, actual expand/backup size and write operations require separate verification'
+warn 'Disk quota, prospective staging/backup size, retention and actual write operations require separate verification'
 
 # A fixed synthetic USTAR/gzip fixture with a path >100 bytes.
 # Stream one entry to stdout (no extraction into filesystem).

@@ -137,7 +137,7 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
-          extensions: mbstring, xml, ctype, json, tokenizer, pdo_mysql, bcmath, fileinfo
+          extensions: mbstring, xml, ctype, json, tokenizer, pdo_mysql, bcmath, fileinfo, curl, gd, exif, dom, openssl
           coverage: none
 
       - name: Install dependencies
@@ -158,6 +158,7 @@ jobs:
         env:
           MARIADB_CONTAINER: ${{ job.services.mariadb.id }}
         run: |
+          REQUIRE_REAL_PHP=1 python3 scripts/tests/test_deploy_preflight.py -v
           python3 scripts/tests/test_compare_migration_schema.py -v
           docker exec -i -e MYSQL_PWD=github "$MARIADB_CONTAINER" mariadb --user=github --batch --raw --skip-column-names pg_body_tracker_test < scripts/migration-schema-audit.sql > reference-schema.jsonl
           python3 scripts/compare-migration-schema.py reference-schema.jsonl reference-schema.jsonl
