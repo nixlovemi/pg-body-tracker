@@ -45,7 +45,7 @@ final class DeploymentTagTest extends TestCase
     public function testInvalidOrInterruptedDeploymentDoesNotShowAnUnconfirmedTag(): void
     {
         $this->confirmedRelease();
-        $this->put('control/previous-manifest.json', 'tampered');
+        $this->writeFixtureFile('control/previous-manifest.json', 'tampered');
         $this->get(route('site.home'))->assertOk()->assertDontSee('data-deploy-tag=', false);
         $this->get(route('app.login'))->assertOk()->assertDontSee('data-deploy-tag=', false);
         $this->assertStringNotContainsString('data-deploy-tag=', view('layout.partials.copyright')->render());
@@ -62,17 +62,17 @@ final class DeploymentTagTest extends TestCase
         $sha = str_repeat('b', 40);
         $manifest = 'test manifest';
         $digest = hash('sha256', $manifest);
-        $this->put('state/deploy.lock', '');
-        $this->put('control/previous-manifest.json', $manifest);
-        $this->put('state/request-ledger.json', json_encode([
+        $this->writeFixtureFile('state/deploy.lock', '');
+        $this->writeFixtureFile('control/previous-manifest.json', $manifest);
+        $this->writeFixtureFile('state/request-ledger.json', json_encode([
             'schema' => 1, 'status' => 'resolved', 'highest_sequence' => 1,
             'request_id' => $id, 'commit' => $sha, 'manifest_sha256' => $digest,
         ], JSON_THROW_ON_ERROR));
-        $this->put('state/lifecycle-'.$id.'.json', json_encode([
+        $this->writeFixtureFile('state/lifecycle-'.$id.'.json', json_encode([
             'schema' => 1, 'phase' => 'succeeded', 'request_id' => $id, 'commit' => $sha,
             'manifest_sha256' => $digest, 'published_tag' => 'v1.2.3', 'admission_confirmed_closed' => false,
         ], JSON_THROW_ON_ERROR));
-        $this->put('state/current-release.json', json_encode([
+        $this->writeFixtureFile('state/current-release.json', json_encode([
             'schema' => 1, 'request_id' => $id, 'commit' => $sha, 'manifest_sha256' => $digest,
             'tag' => 'v1.2.3',
         ], JSON_THROW_ON_ERROR));
@@ -80,7 +80,7 @@ final class DeploymentTagTest extends TestCase
         config(['deployment-status.private_root' => $this->privateRoot]);
     }
 
-    private function put(string $path, string $content): void
+    private function writeFixtureFile(string $path, string $content): void
     {
         $file = $this->privateRoot.'/'.$path;
         file_put_contents($file, $content);
