@@ -159,6 +159,7 @@ jobs:
           MARIADB_CONTAINER: ${{ job.services.mariadb.id }}
         run: |
           REQUIRE_REAL_PHP=1 python3 scripts/tests/test_deploy_preflight.py -v
+          REQUIRE_REAL_PHP=1 python3 scripts/tests/test_deploy_tag_package.py -v
           python3 scripts/tests/test_compare_migration_schema.py -v
           docker exec -i -e MYSQL_PWD=github "$MARIADB_CONTAINER" mariadb --user=github --batch --raw --skip-column-names pg_body_tracker_test < scripts/migration-schema-audit.sql > reference-schema.jsonl
           python3 scripts/compare-migration-schema.py reference-schema.jsonl reference-schema.jsonl
@@ -184,3 +185,34 @@ jobs:
         env:
           PG_TEST_APACHE: '1'
         run: python3 scripts/tests/test_legacy_web_boundary.py -v
+
+  frontend_build_preview:
+    name: Laravel Mix build preview
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # Temporary candidate only: actual packaging rejects tags without a tracked lock.
+      - name: Prepare lock candidate if absent
+        run: |
+          if [ ! -f package-lock.json ]; then
+            npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          fi
+      - name: Build from lock
+        run: |
+          npm ci --no-audit --no-fund
+          npm run production
+          test -f public/js/app.js
+          test -f public/css/app.css
+          test -f public/mix-manifest.json
+      - name: Upload frontend lock candidate (no runtime artifacts)
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-lock-candidate
+          path: package-lock.json
+          if-no-files-found: error
+          retention-days: 1
