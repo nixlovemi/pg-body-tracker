@@ -175,9 +175,31 @@ Na janela aprovada, trocar **uma vez** os comandos existentes do painel (mesmos 
 bash <PRIVATE>/control/cron-guard.sh <APP> <PHP_CLI_ABSOLUTO> scripts/<job-atual>.php [argumentos]
 ```
 
-Novos jobs versionados seguem scripts/cron/<nome-kebab>.php; essa convenção entra no pacote automaticamente, sem editar workflow ou lista de arquivos. Agendar o mesmo wrapper com o novo script (não php direto); não rodar processos em background que escapem do lock. Os seis caminhos legados são mantidos por compatibilidade. A CI verifica a convenção e o mesmo mecanismo. O poller não usa esse wrapper: toma lock de publicação separado, cria marcador de pausa antes de tentar lock exclusivo de aplicação com timeout, drena jobs admitidos, mantém lock até fim ou recuperação. Se falhar, mantém pausa e estado de incidente. Nunca apagar nem renomear o inode de lock.
+A convenção scripts/cron/<nome-kebab>.php entra no pacote automaticamente, sem editar workflow ou lista de arquivos. O scheduler único, descrito abaixo, substitui a necessidade de programar novos crons no painel. Não rodar processos em background que escapem do lock. Os seis caminhos legados são mantidos por compatibilidade. A CI verifica a convenção e o mesmo mecanismo. O poller não usa esse wrapper: toma lock de publicação separado, cria marcador de pausa antes de tentar lock exclusivo de aplicação com timeout, drena jobs admitidos, mantém lock até fim ou recuperação. Se falhar, mantém pausa e estado de incidente. Nunca apagar nem renomear o inode de lock.
 
-Antes do primeiro deploy, confirmar por inventário privado que **todas** as tarefas que mexem na aplicação passam pelo guard, inclusive futuras/configurações locais, e ensaiar pausa e drenagem no host. Job que contorna o wrapper não será coordenado. Operação futura PGBT-38 pode migrar para Laravel Scheduler com um cron externo único e execução síncrona sob o mesmo guard, preservando semântica/fuso/timeout; não assumir que frequências atuais já foram migradas nem permitir runInBackground. Assim a CI nunca precisa conhecer cada job individual.
+### Decisão aprovada: Laravel Scheduler único
+
+O operador preferiu consolidar os seis agendamentos no Scheduler. A definição está em app/Console/Kernel.php, opt-in por PG_SCHEDULER_ENABLED=false e PG_SCHEDULER_TIMEZONE explicitamente configurado com o timezone IANA do cron antigo (não presumir APP_TIME_ZONE). Os callbacks usam Artisan::call em processo, não Schedule::command(), exec(), runInBackground() ou Symfony Process, porque proc_open não está disponível. O entrypoint scripts/cron/scheduler.php (runtime obrigatório) é lançado pelo guard privado existente. O consumidor de e-mails virou comando emails:consume-queue, compartilhando o lock de storage/framework/email-queue.lock e configuração/check/watchdog/opções preexistentes com o wrapper legado. Outros wrappers legados continuam disponíveis para recuperação/manual, mas **não podem ficar agendados em paralelo**.
+
+| Rotina | Frequência no fuso do cron antigo |
+| --- | --- |
+| PDF cleanup | 00:05 diariamente |
+| Patient insights | 00:08 diariamente |
+| Engagement | 08:17 diariamente |
+| Check-in | minuto 28 de cada hora |
+| Email consumer | a cada minuto |
+| PDF consumer | a cada minuto |
+
+Cada callback usa um lock flock exclusivo individual persistente em storage/framework, liberado na saída, inclusive falha, sem TTL de cache ou remoção do inode. O guard externo detém lock compartilhado de deploy durante toda a execução do PHP. Callbacks de uma invocação são síncronos; rotinas com horário fixo precedem os consumidores, e uma nova invocação pode processar outras tarefas sem duplicar a tarefa ainda ativa. Não garantir a mesma latência/paralelismo dos crons independentes: medir no host tempos de execução, filas e watchdog PCNTL e testar recuperação de timeout; jobs em segundo plano proibidos. Scheduler não recupera automaticamente minutos perdidos durante manutenção; verificar check-in, snapshot, engagement e cleanup e executar catch-up controlado se necessário, evitando duplicatas. O entrypoint retorna falha se o runner marcou erro e registra só tarefa/status sanitizado; logs privados e rotacionados.
+
+**Corte único (não executar nesta PR):** conferir horários e timezone host (por exemplo, timezone IANA informado pelo provedor/configuração cron e data local), exportar os seis comandos e logs, confirmar guard e locks no host, instalar a versão com scheduler desativado; sob pausa/drenagem, desativar os seis crons antigos; configurar PG_SCHEDULER_TIMEZONE e PG_SCHEDULER_ENABLED=true no .env privado (atualizar config cache sob lock); verificar schedule:list e timezone, habilitar somente um cron a cada minuto:
+```text
+bash <PRIVATE>/control/cron-guard.sh <APP> <PHP_CLI_ABSOLUTO> scripts/cron/scheduler.php >> <PRIVATE_LOG> 2>&1
+```
+O cron de polling de deploy continua separado e não usa guard. Monitorar primeiras execuções, rotinas de dia/hora e filas. Para recuperação, pausar e drenar scheduler, desativar cron único e config, restaurar seis comandos antigos com mesmos horários/opções; nunca habilitar os dois conjuntos simultaneamente. Futuras rotinas entram no Kernel sem editar workflow ou crontab, utilizando callback in-process e runner genérico; teste de frequências precisa refletir a nova rotina. A configuração de scheduler é desligada por padrão. Não alterar o host sem aprovação e validação real.
+
+Antes do primeiro deploy, confirmar por inventário privado que **todas** as tarefas que mexem na aplicação passam pelo guard, inclusive futuras/configurações locais, e ensaiar pausa e drenagem no host. Job que contorna o wrapper não será coordenado.
+
 
 ## 5. Bootstrap inicial (futuro, com aprovação separada)
 

@@ -66,6 +66,19 @@ class CronGuardTest(unittest.TestCase):
     def test_invalid_entrypoint_rejected(self):
         self.args[4]="scripts/deploy/plan-ftp-overlay.php"
         self.assertNotEqual(0,self.run_guard().returncode)
+    def test_laravel_scheduler_callbacks_without_proc_open(self):
+        php=shutil.which("php")
+        root=GUARD.parents[2]
+        phpunit=root/"vendor/bin/phpunit"
+        if not php or not phpunit.is_file():
+            if os.environ.get("REQUIRE_REAL_PHP") == "1":
+                self.fail("PHP and installed Laravel dependencies required")
+            self.skipTest("PHP or Composer dependencies unavailable")
+        result=subprocess.run([php,"-d","disable_functions=proc_open",str(phpunit),
+            "tests/Feature/Scheduling/ProductionSchedulerTest.php"],
+            cwd=root,capture_output=True,text=True,timeout=60)
+        self.assertEqual(0,result.returncode,result.stdout+result.stderr)
+
     def test_real_php_holds_shared_lock_until_exit(self):
         php=shutil.which("php")
         if not php:

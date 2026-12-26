@@ -22,6 +22,6 @@
   "required_runtime": [
     "artisan", "bootstrap/app.php", "composer.json", "composer.lock", "public/index.php",
     "resources/views/layout/partials/google-analytics.blade.php", "routes/web.php",
-    "vendor/autoload.php", "vendor/composer/installed.json"
+    "vendor/autoload.php", "vendor/composer/installed.json", "scripts/cron/scheduler.php"
   ]
 }
