@@ -1,0 +1,52 @@
+name: Confirm first deployment recovery
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_commit:
+        description: Full commit SHA printed by the replacement publication
+        type: string
+        required: true
+      request_id:
+        description: Replacement request UUID printed by the publication
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  confirm:
+    if: github.repository == 'nixlovemi/pg-body-tracker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production-confirmation
+    timeout-minutes: 6
+    steps:
+      - name: Checkout trusted control
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify replacement signature and authenticated receipt
+        env:
+          REQUEST_COMMIT: ${{ inputs.request_commit }}
+          REQUEST_ID: ${{ inputs.request_id }}
+          PGBT_DEPLOY_SIGNING_PUBLIC_KEY: ${{ vars.PGBT_DEPLOY_SIGNING_PUBLIC_KEY }}
+          PGBT_DEPLOY_STATUS_URL: ${{ vars.PGBT_DEPLOY_STATUS_URL }}
+          PGBT_DEPLOY_STATUS_TOKEN: ${{ secrets.PGBT_DEPLOY_STATUS_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$PGBT_DEPLOY_SIGNING_PUBLIC_KEY" > "$tmp/public.pem"
+          git fetch --no-tags origin refs/heads/deploy-requests/production
+          if [[ "$(git rev-parse FETCH_HEAD)" != "$REQUEST_COMMIT" ]]; then
+            echo 'Replacement confirmation rejected: request ref changed.' >&2
+            exit 1
+          fi
+          python3 scripts/recover-first-deploy-request.py confirm --ref "$REQUEST_COMMIT" \
+            --request-id "$REQUEST_ID" --public-key "$tmp/public.pem" --out "$tmp/request.json"
+          python3 scripts/wait-deploy-status.py --request "$tmp/request.json" --timeout 180 --exact

@@ -9,6 +9,14 @@ TAG=$1 SHA=$2 SEQUENCE=$3 PACKAGE=$4
 [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ && "$TAG" != *..* && "$TAG" != *.lock && "$TAG" != fixture-* ]] || fail
 [[ "$SHA" =~ ^[a-f0-9]{40}$ && "$SEQUENCE" =~ ^[1-9][0-9]{0,9}$ && "$SEQUENCE" -le 2147483647 ]] || fail
 [[ "${PGBT_DEPLOY_PUBLICATION_ENABLED:-}" == true && "${PGBT_BACKUP_CONFIRMED:-}" == true ]] || fail
+PARTIAL=${PGBT_RECOVER_PARTIAL_RELEASE:-false}
+EXPIRED=${PGBT_RECOVER_EXPIRED_FIRST_REQUEST:-false}
+[[ "$PARTIAL" == true || "$PARTIAL" == false ]] || fail
+[[ "$EXPIRED" == true || "$EXPIRED" == false ]] || fail
+if [[ "$EXPIRED" == true ]]; then
+    [[ "$PARTIAL" == false && "$SEQUENCE" == 1 && "$TAG" == beta.4.2.0 &&
+       "$SHA" == e66091b41ffb7858dd09e6280e86731f98081977 ]] || fail
+fi
 [[ "${PGBT_DEPLOY_STATUS_TOKEN:-}" =~ ^[a-f0-9]{64}$ && "${PGBT_DEPLOY_STATUS_URL:-}" == https://pgbodytracker.com.br/api/v1/deploy/status ]] || fail
 [[ -n "${PGBT_DEPLOY_SIGNING_PRIVATE_KEY:-}" ]] || fail
 tmp=$(mktemp -d)
@@ -22,7 +30,14 @@ python3 scripts/verify-release-package.py --repo . --package "$PACKAGE" --tag "$
 ref=refs/heads/deploy-requests/production
 git fetch --no-tags origin "$ref"
 prev=$(git rev-parse FETCH_HEAD)
-if [[ "$SEQUENCE" == 1 ]]; then
+verify_expired_recovery() {
+    gh api repos/nixlovemi/pg-body-tracker/actions/artifacts/17947768338 > "$tmp/original-artifact.json"
+    python3 scripts/recover-first-deploy-request.py prepublish --ref "$prev" --public-key "$tmp/public.pem" \
+        --artifact "$tmp/original-artifact.json" "$@"
+}
+if [[ "$EXPIRED" == true ]]; then
+    verify_expired_recovery
+elif [[ "$SEQUENCE" == 1 ]]; then
     [[ "$(git ls-tree --name-only "$prev")" == bootstrap.json ]] || fail
     [[ "$(git show "$prev:bootstrap.json")" == '{"schema":1,"sequence":0}' ]] || fail
 else
@@ -39,10 +54,7 @@ PY
     # No new request while the previous one remains unresolved on the server.
     python3 scripts/wait-deploy-status.py --request "$tmp/previous.json" --timeout 30
 fi
-# Default mode creates a new release only. Recovery is explicit, one-time,
-# and restricted to the observed partial beta.4.2.0 publication.
-MODE=${PGBT_RECOVER_PARTIAL_RELEASE:-false}
-[[ "$MODE" == true || "$MODE" == false ]] || fail
+# Only the explicit recovery modes may reuse the existing release.
 snapshot() {
     gh release view "$TAG" --repo nixlovemi/pg-body-tracker --json databaseId,tagName,isDraft,isPrerelease,assets > "$tmp/$1.json"
     python3 scripts/verify-release-publication.py snapshot --release "$tmp/$1.json" --tag "$TAG" \
@@ -58,8 +70,10 @@ verify_recovery_release() {
     gh api "repos/nixlovemi/pg-body-tracker/releases/tags/$TAG" > "$tmp/recovery.json"
     python3 scripts/verify-release-publication.py recovery-release --release "$tmp/recovery.json"
 }
-if [[ "$MODE" == true ]]; then
+if [[ "$PARTIAL" == true ]]; then
     [[ "$SEQUENCE" == 1 && "$prev" == 24b533650a8336e29a88f6fd077b0662d9190ac5 ]] || fail
+fi
+if [[ "$PARTIAL" == true || "$EXPIRED" == true ]]; then
     python3 scripts/verify-release-publication.py recovery-package --package "$PACKAGE" --tag "$TAG" --sha "$SHA"
     verify_recovery_release
     snapshot before published
@@ -78,7 +92,7 @@ cmp -s "$tmp/before.identity" "$tmp/published.identity" || fail
 compare_bytes published-download
 snapshot final published
 cmp -s "$tmp/published.identity" "$tmp/final.identity" || fail
-if [[ "$MODE" == true ]]; then
+if [[ "$PARTIAL" == true || "$EXPIRED" == true ]]; then
     verify_recovery_release
 fi
 # Content of the protected ref and tag must not have moved while publishing.
@@ -98,6 +112,17 @@ done
 tree=$(git write-tree)
 commit=$(git -c user.name='PG Body Tracker release' -c user.email='pgbt-release@users.noreply.github.com' commit-tree "$tree" -p "$prev" -m "Request release $TAG")
 unset GIT_INDEX_FILE
+if [[ "$EXPIRED" == true ]]; then
+    verify_expired_recovery --replacement "$tmp/request"
+    git fetch --no-tags origin "$ref"
+    [[ "$(git rev-parse FETCH_HEAD)" == "$prev" ]] || fail
+fi
 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "$commit:$ref" >/dev/null
+if [[ "$EXPIRED" == true ]]; then
+    request_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["request_id"])' "$tmp/request/request.json")
+    printf 'Replacement published. Ref commit: %s. Request UUID: %s. Awaiting supervised apply and independent confirmation.\n' \
+        "$commit" "$request_id"
+    exit 0
+fi
 # Request bytes are public, but never log token or raw server response.
 python3 scripts/wait-deploy-status.py --request "$tmp/request/request.json" --timeout 2700

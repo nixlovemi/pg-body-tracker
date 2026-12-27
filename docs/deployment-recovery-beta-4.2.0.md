@@ -5,6 +5,9 @@ failed on full draft/published metadata equality before advancing
 deploy-requests/production. Do not rerun the original run or change the tag,
 release or assets. The control ref was still bootstrap 24b533650a8336e29a88f6fd077b0662d9190ac5.
 
+If the ref already contains the expired first request from run 52045586893,
+follow the [expired request runbook](operations/pgbt-009-expired-first-request.md).
+
 ## Recovery
 
 - Keep the publication flag absent during review and CI. Keep deploy polling off.

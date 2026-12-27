@@ -16,6 +16,15 @@ on:
         type: boolean
         default: false
         required: true
+      recover_expired_first_request:
+        description: Replace ONLY the expired beta.4.2.0 request at 24d4f56 (sequence 1)
+        type: boolean
+        default: false
+        required: true
+      expired_request_evidence:
+        description: Reviewed host evidence JSON from the incident runbook (no private logs)
+        type: string
+        required: false
       backup_confirmed:
         description: Confirm reviewed, restored external backups and maintenance window
         type: boolean
@@ -46,32 +55,34 @@ jobs:
           TAG: ${{ inputs.tag }}
           GH_TOKEN: ${{ github.token }}
           RECOVERY: ${{ inputs.recover_partial_release }}
+          EXPIRED_RECOVERY: ${{ inputs.recover_expired_first_request }}
           SEQUENCE: ${{ inputs.sequence }}
         shell: bash
         run: |
           set -euo pipefail
           SHA=$(bash scripts/verify-tag-ci.sh "$TAG")
-          if [[ "$RECOVERY" == true ]]; then
+          [[ "$RECOVERY" != true || "$EXPIRED_RECOVERY" != true ]]
+          if [[ "$RECOVERY" == true || "$EXPIRED_RECOVERY" == true ]]; then
             [[ "$TAG" == beta.4.2.0 && "$SHA" == e66091b41ffb7858dd09e6280e86731f98081977 && "$SEQUENCE" == 1 ]]
           else
             git worktree add --detach "$RUNNER_TEMP/tag-source" "$SHA"
           fi
           printf 'sha=%s\n' "$SHA" >> "$GITHUB_OUTPUT"
       - name: Setup Node
-        if: ${{ !inputs.recover_partial_release }}
+        if: ${{ !inputs.recover_partial_release && !inputs.recover_expired_first_request }}
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22'
           package-manager-cache: false
       - name: Setup PHP
-        if: ${{ !inputs.recover_partial_release }}
+        if: ${{ !inputs.recover_partial_release && !inputs.recover_expired_first_request }}
         uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a
         with:
           php-version: '8.3'
           extensions: mbstring, xml, ctype, json, tokenizer, pdo_mysql, bcmath, fileinfo, curl, gd, exif, dom, openssl
           coverage: none
       - name: Build exact tagged runtime without production secrets
-        if: ${{ !inputs.recover_partial_release }}
+        if: ${{ !inputs.recover_partial_release && !inputs.recover_expired_first_request }}
         env:
           TAG: ${{ inputs.tag }}
           SHA: ${{ steps.gate.outputs.sha }}
@@ -85,7 +96,7 @@ jobs:
           composer check-platform-reqs --no-dev
           python3 "$GITHUB_WORKSPACE/scripts/deploy-tag-package.py" --checkout "$PWD" --out "$RUNNER_TEMP/runtime" --tag "$TAG" --sha "$SHA"
       - name: Download original immutable recovery artifact
-        if: inputs.recover_partial_release
+        if: inputs.recover_partial_release || inputs.recover_expired_first_request
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           artifact-ids: '17947768338'
@@ -94,7 +105,7 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/runtime
       - name: Verify original recovery artifact against recorded hashes and tag
-        if: inputs.recover_partial_release
+        if: inputs.recover_partial_release || inputs.recover_expired_first_request
         env:
           TAG: ${{ inputs.tag }}
           SHA: ${{ steps.gate.outputs.sha }}
@@ -134,13 +145,15 @@ jobs:
         with:
           name: runtime-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runtime
-      - name: Reverify CI and package, publish, sign and confirm
+      - name: Reverify CI and package, publish signed request and confirm when required
         env:
           TAG: ${{ inputs.tag }}
           SHA: ${{ needs.package.outputs.sha }}
           SEQUENCE: ${{ inputs.sequence }}
           GH_TOKEN: ${{ github.token }}
           PGBT_RECOVER_PARTIAL_RELEASE: ${{ inputs.recover_partial_release }}
+          PGBT_RECOVER_EXPIRED_FIRST_REQUEST: ${{ inputs.recover_expired_first_request }}
+          PGBT_EXPIRED_REQUEST_EVIDENCE: ${{ inputs.expired_request_evidence }}
           PGBT_BACKUP_CONFIRMED: ${{ inputs.backup_confirmed }}
           PGBT_DEPLOY_PUBLICATION_ENABLED: ${{ vars.PGBT_DEPLOY_PUBLICATION_ENABLED }}
           PGBT_DEPLOY_SIGNING_PRIVATE_KEY: ${{ secrets.PGBT_DEPLOY_SIGNING_PRIVATE_KEY }}
