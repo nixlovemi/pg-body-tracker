@@ -1,6 +1,6 @@
 # Plano de evolução do PG BodyTracker
 
-Este diretório transforma a revisão arquitetural de 20/09/2026 em 39 entregas independentes. Cada número possui um arquivo com contexto, desenho da solução, critérios de aceite e verificação. A ordem é uma proposta de execução; dependências técnicas e evidências novas podem alterar a prioridade.
+Este diretório transforma a revisão arquitetural de 20/09/2026 em 39 entregas independentes, complementadas por iniciativas operacionais. Cada número possui um arquivo com contexto, desenho da solução, critérios de aceite e verificação. A ordem é uma proposta de execução; dependências técnicas e evidências novas podem alterar a prioridade.
 
 ## Como usar
 
@@ -54,6 +54,10 @@ Este diretório transforma a revisão arquitetural de 20/09/2026 em 39 entregas 
 | [37](37-autorizacao-centralizada.md) | P1 | Autorização centralizada (em andamento) | 01, 02, 21 |
 | [38](38-operacao-agendamentos.md) | P3 | Operação e agendamentos padronizados | 09, 23, 24 |
 | [39](39-limpeza-codigo-config.md) | P3 | Limpeza de código e configuração | 19, 36, 38 |
+
+## Iniciativas operacionais complementares
+
+- **PGBT-009 — Deploy por tag (prioridade P1, em andamento):** fase 1 prepara preflight somente leitura, arquitetura e plano; publicação/cron de produção continuam proibidos até as fases de validação e aprovação. Dependências: 20, 21, 23 e 38. [Contrato e plano das fases](../operations/pgbt-009-deploy-preflight.md).
 
 ## Marcos recomendados
 

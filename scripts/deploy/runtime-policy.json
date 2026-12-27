@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "source_prefixes": ["app", "bootstrap", "config", "database/migrations", "resources", "routes", "public"],
+  "source_files": [
+    "artisan", "composer.json", "composer.lock",
+    "scripts/checkin-dispatch.php", "scripts/email-queue-dispatch.php",
+    "scripts/engagement-dispatch.php", "scripts/patient-insights-snapshot.php",
+    "scripts/pdf-cache-cleanup.php", "scripts/pdf-cache-dispatch.php"
+  ],
+  "cron_entrypoint_pattern": "^scripts/cron/[a-z][a-z0-9-]*[.]php$",
+  "build_required": ["public/js/app.js", "public/css/app.css", "public/mix-manifest.json"],
+  "build_optional": ["public/js/app.js.LICENSE.txt", "public/css/app.css.LICENSE.txt"],
+  "protected_prefixes": [
+    "storage", "bootstrap/cache", "public/storage", "public/img/users",
+    "public/uploads", "public/photos", "public/img/uploads", "public/demo",
+    ".well-known", "public/.well-known"
+  ],
+  "protected_files": [
+    ".htaccess", ".pgbt-maintenance", "public/.htaccess", "sitemap.xml", "public/sitemap.xml",
+    "public/hot", ".env", ".env.example", ".env.backup"
+  ],
+  "required_runtime": [
+    "artisan", "bootstrap/app.php", "composer.json", "composer.lock", "public/index.php",
+    "resources/views/layout/partials/google-analytics.blade.php", "routes/web.php",
+    "vendor/autoload.php", "vendor/composer/installed.json", "scripts/cron/scheduler.php"
+  ]
+}

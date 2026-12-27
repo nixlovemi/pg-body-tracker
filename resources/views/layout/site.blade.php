@@ -11,8 +11,8 @@
         <meta name="description" content="{{ $META_DESCRIPTION ?? '' }}" />
         <link rel="shortcut icon" type="image/x-icon" href="/images/favicon.ico" />
 
+        @include('layout.partials.google-analytics', ['analyticsContext' => 'site'])
         @if (env('APP_ENV') == 'production')
-            @include('site.partials.google-analytics', ['GOOGLE_CODE' => 'G-EN2Y0DK5RE'])
             @include('site.partials.schema-markup')
         @endif
 
@@ -198,6 +198,7 @@
                     </div>
                 </div>
             </div>
+            @include('layout.partials.deploy-tag', ['releaseClass' => 'small text-center text-white pb-3'])
         </footer>
         <!-- ======== footer end ======== -->
 

@@ -21,3 +21,6 @@ Route::middleware('auth:sanctum')->get('/user', function (Request $request) {
 Route::prefix('v1')->group(function () {
 
 });
+
+Route::get('/v1/deploy/status', [\App\Http\Controllers\DeploymentStatusController::class, 'show'])
+    ->name('api.deploy.status');
