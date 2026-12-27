@@ -1,5 +1,4 @@
-# Candidate ONLY; intentionally NOT registered in .github/workflows.
-# Install only after 3G host acceptance and protected environment setup.
+# Protected manual publication from trusted main only.
 name: Publish existing verified tag
 on:
   workflow_dispatch:
@@ -11,6 +10,11 @@ on:
       sequence:
         description: Next server ledger sequence (first release = 1)
         type: number
+        required: true
+      recover_partial_release:
+        description: Recover ONLY beta.4.2.0 run 52041273791 (sequence 1; original artifact)
+        type: boolean
+        default: false
         required: true
       backup_confirmed:
         description: Confirm reviewed, restored external backups and maintenance window
@@ -41,24 +45,33 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
           GH_TOKEN: ${{ github.token }}
+          RECOVERY: ${{ inputs.recover_partial_release }}
+          SEQUENCE: ${{ inputs.sequence }}
         shell: bash
         run: |
           set -euo pipefail
           SHA=$(bash scripts/verify-tag-ci.sh "$TAG")
-          git worktree add --detach "$RUNNER_TEMP/tag-source" "$SHA"
+          if [[ "$RECOVERY" == true ]]; then
+            [[ "$TAG" == beta.4.2.0 && "$SHA" == e66091b41ffb7858dd09e6280e86731f98081977 && "$SEQUENCE" == 1 ]]
+          else
+            git worktree add --detach "$RUNNER_TEMP/tag-source" "$SHA"
+          fi
           printf 'sha=%s\n' "$SHA" >> "$GITHUB_OUTPUT"
       - name: Setup Node
+        if: ${{ !inputs.recover_partial_release }}
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22'
           package-manager-cache: false
       - name: Setup PHP
+        if: ${{ !inputs.recover_partial_release }}
         uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a
         with:
           php-version: '8.3'
           extensions: mbstring, xml, ctype, json, tokenizer, pdo_mysql, bcmath, fileinfo, curl, gd, exif, dom, openssl
           coverage: none
       - name: Build exact tagged runtime without production secrets
+        if: ${{ !inputs.recover_partial_release }}
         env:
           TAG: ${{ inputs.tag }}
           SHA: ${{ steps.gate.outputs.sha }}
@@ -71,6 +84,25 @@ jobs:
           composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction --no-progress
           composer check-platform-reqs --no-dev
           python3 "$GITHUB_WORKSPACE/scripts/deploy-tag-package.py" --checkout "$PWD" --out "$RUNNER_TEMP/runtime" --tag "$TAG" --sha "$SHA"
+      - name: Download original immutable recovery artifact
+        if: inputs.recover_partial_release
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: '17947768338'
+          merge-multiple: true
+          run-id: '52041273791'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/runtime
+      - name: Verify original recovery artifact against recorded hashes and tag
+        if: inputs.recover_partial_release
+        env:
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ steps.gate.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/verify-release-publication.py recovery-package --package "$RUNNER_TEMP/runtime" --tag "$TAG" --sha "$SHA"
+          python3 scripts/verify-release-package.py --repo . --package "$RUNNER_TEMP/runtime" --tag "$TAG" --sha "$SHA"
       - name: Transfer only verified runtime
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -108,6 +140,7 @@ jobs:
           SHA: ${{ needs.package.outputs.sha }}
           SEQUENCE: ${{ inputs.sequence }}
           GH_TOKEN: ${{ github.token }}
+          PGBT_RECOVER_PARTIAL_RELEASE: ${{ inputs.recover_partial_release }}
           PGBT_BACKUP_CONFIRMED: ${{ inputs.backup_confirmed }}
           PGBT_DEPLOY_PUBLICATION_ENABLED: ${{ vars.PGBT_DEPLOY_PUBLICATION_ENABLED }}
           PGBT_DEPLOY_SIGNING_PRIVATE_KEY: ${{ secrets.PGBT_DEPLOY_SIGNING_PRIVATE_KEY }}

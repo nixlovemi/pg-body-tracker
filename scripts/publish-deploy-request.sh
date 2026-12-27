@@ -39,31 +39,48 @@ PY
     # No new request while the previous one remains unresolved on the server.
     python3 scripts/wait-deploy-status.py --request "$tmp/previous.json" --timeout 30
 fi
-# Draft first; --verify-tag never creates a tag. Existing releases are never
-# overwritten/reused by this workflow. Partial publication needs manual review.
-gh release create "$TAG" "$PACKAGE/manifest.json" "$PACKAGE/runtime.tar.gz" --repo nixlovemi/pg-body-tracker \
-    --verify-tag --draft --title "$TAG" --notes "Verified runtime for $SHA" >/dev/null
-gh release view "$TAG" --repo nixlovemi/pg-body-tracker --json tagName,isDraft,isPrerelease,assets > "$tmp/release.json"
-python3 - "$tmp/release.json" "$TAG" "$PACKAGE" <<'PY'
-import json,sys,pathlib
-r=json.load(open(sys.argv[1])); p=pathlib.Path(sys.argv[3])
-assert r["tagName"]==sys.argv[2] and r["isDraft"] is True and r["isPrerelease"] is False
-assert len(r["assets"])==2 and {a["name"] for a in r["assets"]}=={"manifest.json","runtime.tar.gz"}
-assert all(a["size"]==(p/a["name"]).stat().st_size for a in r["assets"])
-PY
-mkdir "$tmp/download"
-gh release download "$TAG" --repo nixlovemi/pg-body-tracker --dir "$tmp/download" --pattern manifest.json --pattern runtime.tar.gz
-cmp -s "$PACKAGE/manifest.json" "$tmp/download/manifest.json" || fail
-cmp -s "$PACKAGE/runtime.tar.gz" "$tmp/download/runtime.tar.gz" || fail
-[[ "$(bash scripts/verify-tag-ci.sh "$TAG")" == "$SHA" ]] || fail
-gh release edit "$TAG" --repo nixlovemi/pg-body-tracker --draft=false >/dev/null
-gh release view "$TAG" --repo nixlovemi/pg-body-tracker --json tagName,isDraft,isPrerelease,assets > "$tmp/published.json"
-python3 - "$tmp/release.json" "$tmp/published.json" <<'PY'
-import json,sys
-a,b=map(lambda p:json.load(open(p)),sys.argv[1:])
-a["isDraft"]=False
-assert a==b
-PY
+# Default mode creates a new release only. Recovery is explicit, one-time,
+# and restricted to the observed partial beta.4.2.0 publication.
+MODE=${PGBT_RECOVER_PARTIAL_RELEASE:-false}
+[[ "$MODE" == true || "$MODE" == false ]] || fail
+snapshot() {
+    gh release view "$TAG" --repo nixlovemi/pg-body-tracker --json databaseId,tagName,isDraft,isPrerelease,assets > "$tmp/$1.json"
+    python3 scripts/verify-release-publication.py snapshot --release "$tmp/$1.json" --tag "$TAG" \
+        --package "$PACKAGE" --phase "$2" > "$tmp/$1.identity"
+}
+compare_bytes() {
+    mkdir "$tmp/$1"
+    gh release download "$TAG" --repo nixlovemi/pg-body-tracker --dir "$tmp/$1" --pattern manifest.json --pattern runtime.tar.gz
+    cmp -s "$PACKAGE/manifest.json" "$tmp/$1/manifest.json" || fail
+    cmp -s "$PACKAGE/runtime.tar.gz" "$tmp/$1/runtime.tar.gz" || fail
+}
+verify_recovery_release() {
+    gh api "repos/nixlovemi/pg-body-tracker/releases/tags/$TAG" > "$tmp/recovery.json"
+    python3 scripts/verify-release-publication.py recovery-release --release "$tmp/recovery.json"
+}
+if [[ "$MODE" == true ]]; then
+    [[ "$SEQUENCE" == 1 && "$prev" == 24b533650a8336e29a88f6fd077b0662d9190ac5 ]] || fail
+    python3 scripts/verify-release-publication.py recovery-package --package "$PACKAGE" --tag "$TAG" --sha "$SHA"
+    verify_recovery_release
+    snapshot before published
+else
+    gh release create "$TAG" "$PACKAGE/manifest.json" "$PACKAGE/runtime.tar.gz" --repo nixlovemi/pg-body-tracker \
+        --verify-tag --draft --title "$TAG" --notes "Verified runtime for $SHA" >/dev/null
+    snapshot before draft
+    compare_bytes draft-download
+    [[ "$(bash scripts/verify-tag-ci.sh "$TAG")" == "$SHA" ]] || fail
+    gh release edit "$TAG" --repo nixlovemi/pg-body-tracker --draft=false >/dev/null
+fi
+# Check the stable identities and the actual published bytes (not volatile
+# metadata such as URLs or counters). Recovery never creates/edits a release.
+snapshot published published
+cmp -s "$tmp/before.identity" "$tmp/published.identity" || fail
+compare_bytes published-download
+snapshot final published
+cmp -s "$tmp/published.identity" "$tmp/final.identity" || fail
+if [[ "$MODE" == true ]]; then
+    verify_recovery_release
+fi
 # Content of the protected ref and tag must not have moved while publishing.
 git fetch --no-tags origin "$ref"
 [[ "$(git rev-parse FETCH_HEAD)" == "$prev" ]] || fail

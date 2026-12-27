@@ -13,6 +13,9 @@ import tarfile
 import tempfile
 import unittest
 
+# Included in the existing required CI suite without changing the tag CI definition.
+from test_release_publication import ReleasePublicationTest
+
 SPEC = importlib.util.spec_from_file_location("packager", Path(__file__).resolve().parents[1] / "deploy-tag-package.py")
 P = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(P)
