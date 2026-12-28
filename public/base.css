@@ -68,102 +68,155 @@ div.ui-datepicker {
 /* =================================== */
 
 /* =========== OKIPA TABLE =========== */
-.table > :not(caption) > * > * {
-    padding: 8px 8px;
-}
-
-div.table-responsive,
-div.table-responsive input,
-div.table-responsive i,
-div.table-responsive ul.pagination .page-link,
-div.table-responsive select {
+.okipa-table,
+div.table-responsive:not(.okipa-table__scroll),
+:is(.okipa-table, div.table-responsive) input,
+:is(.okipa-table, div.table-responsive) i,
+:is(.okipa-table, div.table-responsive) .pagination .page-link,
+:is(.okipa-table, div.table-responsive) select {
     font-size: 0.9em !important;
 }
 
-div.table-responsive .pe-xl-3 {
-    padding-right: 0 !important;
+.okipa-table__filters,
+.okipa-table__toolbar,
+.okipa-table__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
 }
 
-div.table-responsive tfoot div.p-2 {
-    padding: 0 !important;
+.okipa-table__filters {
+    justify-content: flex-end;
+    padding-top: .5rem;
 }
 
-.table > :not(caption) > * > * {
-    padding: 8px 8px;
+.okipa-table__filter,
+.okipa-table__actions {
+    min-width: 0;
+    max-width: 100%;
 }
-div.table-responsive,
-div.table-responsive input,
-div.table-responsive i,
-div.table-responsive ul.pagination .page-link,
-div.table-responsive select {
-    font-size: 0.9em !important;
+
+.okipa-table__toolbar {
+    padding: .75rem 0;
 }
-div.table-responsive .pe-xl-3 {
-    padding-right: 0 !important;
+
+.okipa-table__search {
+    flex: 1 1 100%;
+    min-width: 0;
 }
-div.table-responsive tfoot div.p-2 {
-    padding: 0 !important;
+
+.okipa-table__rows {
+    width: 12.75rem;
+    max-width: 100%;
 }
-.form-control-sm {
-    min-height: calc(1.35em + .5rem + calc(var(--bs-border-width) * 2)) !important;
+
+@media (min-width: 1200px) {
+    .okipa-table__toolbar {
+        gap: 1rem;
+    }
+
+    .okipa-table__search {
+        flex: 1 1 0;
+    }
+
+    .okipa-table__actions {
+        margin-left: auto;
+    }
 }
-div.table-responsive .form-select {
-    word-wrap: normal;
-    display: block;
-    width: 100%;
-    padding: 4px 36px;
-    -moz-padding-start: calc(0.75rem - 3px);
-    font-size: 1rem;
-    font-weight: 400;
-    line-height: 1.5;
-    color: #212529;
-    background-color: #fff;
-    background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23343a40' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M2 5l6 6 6-6'/%3e%3c/svg%3e");
-    background-repeat: no-repeat;
-    background-position: right .75rem center;
-    background-size: 16px 12px;
-    border: 1px solid #ced4da;
-    border-radius: .25rem;
-    transition: border-color .15s ease-in-out,box-shadow .15s ease-in-out;
-    -webkit-appearance: none;
-    -moz-appearance: none;
-    appearance: none;
+
+.okipa-table .input-group > .form-control,
+.okipa-table .input-group > .custom-select,
+.okipa-table .input-group-text,
+.okipa-table .okipa-filter-date-range input,
+.okipa-table__reset-filters {
+    height: 33px;
 }
-div.table-responsive .input-group * {
-    /* height: 60% !important; */
-    height: 33px !important;
-    min-height: auto !important;
+
+.okipa-table .input-group-text {
+    border-radius: 0;
 }
-div.table-responsive .btn-link {
-    height: 20px !important;
-    padding: 0 0.5rem !important;
+
+.okipa-table .input-group-text .btn-link {
+    padding: 0 .5rem;
 }
-div.table-responsive .pagination {
+
+.okipa-table__reset-filters {
+    padding: 0 .5625rem;
+    border-radius: 0;
+}
+
+.okipa-filter-date-range {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+}
+
+.okipa-filter-date-range__field {
+    flex: 1 1 7rem;
+    min-width: 0;
+    max-width: 10.75rem;
+}
+
+@media (max-width: 575.98px) {
+    .okipa-table__filters {
+        justify-content: flex-start;
+    }
+
+    .okipa-table__filter {
+        flex: 1 1 0;
+    }
+
+    .okipa-filter-date-range {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
+    }
+
+    .okipa-filter-date-range__label {
+        grid-column: 1 / -1;
+    }
+
+    .okipa-filter-date-range__separator {
+        display: none;
+    }
+
+    .okipa-filter-date-range__field {
+        max-width: none;
+    }
+}
+
+.okipa-table__navigation {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    padding: .45rem .75rem;
+}
+
+.okipa-table__pages {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.okipa-table__navigation .pagination {
+    flex-wrap: wrap;
     margin-bottom: 0;
 }
+
+.okipa-table__navigation .page-link {
+    border-radius: 0;
+}
+
 div.table-responsive tbody tr:nth-child(even) {
     background: #fcfcfc;
 }
 div.table-responsive tbody tr:nth-child(odd) {
     background: #f1f1f1;
 }
-div.table-responsive .input-group-text {
-    border-radius: 0;
-}
-div.table-responsive #search-for-rows i {
-    position: relative;
-    top: 9px;
-}
-div.table-responsive thead a[title="Resetar filtros"] {
-    padding: 0 9px;
-    border-radius: 0;
-    margin-left: 2px;
-}
 div.table-responsive tbody i {
     font-size: 1.15em !important;
-}
-div.table-responsive tfoot .page-link {
-    border-radius: 0px;
 }
 .table td, .table th {
     padding: .45rem .75rem;
