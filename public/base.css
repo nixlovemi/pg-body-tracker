@@ -68,27 +68,36 @@ div.ui-datepicker {
 /* =================================== */
 
 /* =========== OKIPA TABLE =========== */
-.okipa-table,
+.okipa-table {
+    color: #495165;
+    font-size: .9rem;
+}
+
 div.table-responsive:not(.okipa-table__scroll),
-:is(.okipa-table, div.table-responsive) input,
-:is(.okipa-table, div.table-responsive) i,
-:is(.okipa-table, div.table-responsive) .pagination .page-link,
-:is(.okipa-table, div.table-responsive) select {
-    font-size: 0.9em !important;
+div.table-responsive:not(.okipa-table__scroll) input,
+div.table-responsive:not(.okipa-table__scroll) i,
+div.table-responsive:not(.okipa-table__scroll) .pagination .page-link,
+div.table-responsive:not(.okipa-table__scroll) select {
+    font-size: .9em !important;
 }
 
 .okipa-table__filters,
 .okipa-table__toolbar,
-.okipa-table__actions {
+.okipa-table__actions,
+.okipa-table__rows {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: .5rem;
 }
 
-.okipa-table__filters {
-    justify-content: flex-end;
-    padding-top: .5rem;
+.okipa-table__filters,
+.okipa-table__toolbar {
+    padding: .75rem .5rem;
+}
+
+.okipa-table__filters + .okipa-table__toolbar {
+    padding-top: 0;
 }
 
 .okipa-table__filter,
@@ -98,52 +107,62 @@ div.table-responsive:not(.okipa-table__scroll),
 }
 
 .okipa-table__toolbar {
-    padding: .75rem 0;
+    gap: .75rem 1rem;
 }
 
 .okipa-table__search {
-    flex: 1 1 100%;
+    flex: 1 1 20rem;
     min-width: 0;
+    max-width: 36rem;
+    margin: 0;
+}
+
+.okipa-table__search .form-control,
+.okipa-table__search .btn,
+.okipa-table__rows .custom-select,
+.okipa-filter-date-range .form-control {
+    font-size: inherit;
+}
+
+.okipa-table__search .input-group-text {
+    background: #f8f9fc;
+}
+
+.okipa-table__actions {
+    margin-left: auto;
 }
 
 .okipa-table__rows {
-    width: 12.75rem;
-    max-width: 100%;
+    margin: 0;
+    font-weight: 600;
 }
 
-@media (min-width: 1200px) {
-    .okipa-table__toolbar {
-        gap: 1rem;
-    }
+.okipa-table__rows .custom-select {
+    width: auto;
+    min-width: 4rem;
+}
 
-    .okipa-table__search {
-        flex: 1 1 0;
-    }
+.okipa-table__reset-filters {
+    align-self: flex-end;
+}
 
+@media (max-width: 575.98px) {
     .okipa-table__actions {
-        margin-left: auto;
+        margin-left: 0;
     }
-}
 
-.okipa-table .input-group > .form-control,
-.okipa-table .input-group > .custom-select,
-.okipa-table .input-group-text,
-.okipa-table .okipa-filter-date-range input,
-.okipa-table__reset-filters {
-    height: 33px;
-}
+    .okipa-table__search .input-group-prepend {
+        display: none;
+    }
 
-.okipa-table .input-group-text {
-    border-radius: 0;
-}
+    .okipa-table__search .input-group > .form-control {
+        border-top-left-radius: .35rem;
+        border-bottom-left-radius: .35rem;
+    }
 
-.okipa-table .input-group-text .btn-link {
-    padding: 0 .5rem;
-}
-
-.okipa-table__reset-filters {
-    padding: 0 .5625rem;
-    border-radius: 0;
+    .okipa-table__search .btn {
+        padding-inline: .5rem;
+    }
 }
 
 .okipa-filter-date-range {
@@ -160,17 +179,13 @@ div.table-responsive:not(.okipa-table__scroll),
 }
 
 @media (max-width: 575.98px) {
-    .okipa-table__filters {
-        justify-content: flex-start;
-    }
-
     .okipa-table__filter {
-        flex: 1 1 0;
+        flex: 1 1 100%;
     }
 
     .okipa-filter-date-range {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.25rem), 1fr));
     }
 
     .okipa-filter-date-range__label {
@@ -192,7 +207,7 @@ div.table-responsive:not(.okipa-table__scroll),
     align-items: center;
     justify-content: space-between;
     gap: .5rem;
-    padding: .45rem .75rem;
+    padding: .75rem;
 }
 
 .okipa-table__pages {
@@ -205,19 +220,73 @@ div.table-responsive:not(.okipa-table__scroll),
     margin-bottom: 0;
 }
 
-.okipa-table__navigation .page-link {
-    border-radius: 0;
+.okipa-table__scroll .table {
+    color: inherit;
 }
 
-div.table-responsive tbody tr:nth-child(even) {
+.okipa-table__scroll .table > thead th,
+.okipa-table__scroll .table > tbody > tr > * {
+    padding: .625rem .75rem;
+}
+
+.okipa-table__scroll tbody > tr:hover {
+    background-color: #f8f9fc;
+}
+
+.okipa-table__sort {
+    display: inline-flex;
+    align-items: center;
+    gap: .25rem;
+    padding: 0;
+    color: inherit;
+    font-size: inherit;
+    font-weight: 700;
+    text-align: left;
+}
+
+.okipa-table__sort span {
+    color: #697387;
+}
+
+.okipa-table__sort:hover,
+.okipa-table__scroll [aria-sort] .okipa-table__sort span {
+    color: #3557b7;
+}
+
+.okipa-table__row-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: .25rem;
+}
+
+.okipa-table__row-actions > a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 2rem;
+    min-height: 2rem;
+    border-radius: .25rem;
+    color: #3557b7;
+}
+
+.okipa-table__row-actions > a:hover,
+.okipa-table__row-actions > a:focus {
+    background: #eaecf4;
+    text-decoration: none;
+}
+
+div.table-responsive:not(.okipa-table__scroll) tbody tr:nth-child(even) {
     background: #fcfcfc;
 }
-div.table-responsive tbody tr:nth-child(odd) {
+
+div.table-responsive:not(.okipa-table__scroll) tbody tr:nth-child(odd) {
     background: #f1f1f1;
 }
-div.table-responsive tbody i {
+
+div.table-responsive:not(.okipa-table__scroll) tbody i {
     font-size: 1.15em !important;
 }
+
 .table td, .table th {
     padding: .45rem .75rem;
 }

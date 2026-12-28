@@ -74,4 +74,4 @@
 </style>
 
 <!-- BASE CSS -->
-<link rel='stylesheet' href='{{ url('/') }}/base.css' type='text/css' media='all' />
+<link rel='stylesheet' href='{{ url('base.css') }}?v={{ hash_file('sha256', public_path('base.css')) }}' type='text/css' media='all' />
