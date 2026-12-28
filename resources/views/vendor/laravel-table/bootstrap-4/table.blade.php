@@ -33,9 +33,6 @@ THE SOFTWARE.
         <div class="okipa-table">
             @if($filtersArray)
                 <div class="okipa-table__filters">
-                    <div class="text-secondary">
-                        {!! config('laravel-table.icon.filter') !!}
-                    </div>
                     @foreach($filtersArray as $filterArray)
                         @unless($resetFilters)
                             <div class="okipa-table__filter" wire:ignore>
@@ -55,80 +52,57 @@ THE SOFTWARE.
                     @endif
                 </div>
             @endif
-            <div class="okipa-table__toolbar">
-                {{-- Search --}}
-                <div class="okipa-table__search">
+            @if($searchableLabels || $numberOfRowsPerPageChoiceEnabled || $headActionArray)
+                <div class="okipa-table__toolbar">
                     @if($searchableLabels)
-                        <form wire:submit.prevent="$refresh">
+                        <form class="okipa-table__search" wire:submit.prevent="$refresh" role="search">
                             <div class="input-group">
-                                <div class="input-group-prepend">
-                                    <span id="search-for-rows" class="input-group-text">
+                                <div class="input-group-prepend" aria-hidden="true">
+                                    <span class="input-group-text">
                                         {!! config('laravel-table.icon.search') !!}
                                     </span>
                                 </div>
-                                <input wire:model.defer="searchBy"
-                                       class="form-control"
+                                <input type="text" wire:model.defer="searchBy" class="form-control"
                                        placeholder="{{ __('Search by:') }} {{ $searchableLabels }}"
-                                       aria-label="{{ __('Search by:') }} {{ $searchableLabels }}"
-                                       aria-describedby="search-for-rows">
+                                       aria-label="{{ __('Search by:') }} {{ $searchableLabels }}">
                                 <div class="input-group-append">
-                                    <span class="input-group-text">
-                                        <button class="btn btn-sm btn-link link-primary"
-                                                type="submit"
-                                                title="{{ __('Search by:') }} {{ $searchableLabels }}">
-                                            {!! config('laravel-table.icon.validate') !!}
+                                    @if($searchBy !== '')
+                                        <button type="button" wire:click="$set('searchBy', '')"
+                                                class="btn btn-outline-secondary"
+                                                aria-label="{{ __('Reset research') }}" title="{{ __('Reset research') }}">
+                                            <i class="fas fa-times" aria-hidden="true"></i>
                                         </button>
-                                    </span>
+                                    @endif
+                                    <button type="submit" class="btn btn-primary">{{ __('Search') }}</button>
                                 </div>
-                                @if($searchBy)
-                                    <div class="input-group-append">
-                                        <span class="input-group-text">
-                                            <a wire:click.prevent="$set('searchBy', ''), $refresh"
-                                               class="btn btn-sm btn-link text-secondary"
-                                               title="{{ __('Reset research') }}">
-                                                {!! config('laravel-table.icon.reset') !!}
-                                            </a>
-                                        </span>
-                                    </div>
-                                @endif
                             </div>
                         </form>
                     @endif
-                </div>
-                <div class="okipa-table__actions">
-                    {{-- Number of rows per page --}}
-                    @if($numberOfRowsPerPageChoiceEnabled)
-                        <div wire:ignore class="okipa-table__rows">
-                            <div class="input-group">
-                                <div class="input-group-prepend">
-                                    <span id="rows-number-per-page-icon" class="input-group-text text-secondary">
-                                        {!! config('laravel-table.icon.rows_number') !!}
-                                    </span>
-                                </div>
-                                <select wire:change="changeNumberOfRowsPerPage($event.target.value)" class="custom-select" {!! (new \Illuminate\View\ComponentAttributeBag())->merge([
-                                    'placeholder' => __('Number of rows per page'),
-                                    'aria-label' => __('Number of rows per page'),
-                                    'aria-describedby' => 'rows-number-per-page-icon',
-                                    ...config('laravel-table.html_select_components_attributes'),
-                                ])->toHtml() !!}>
-                                    <option wire:key="rows-number-per-page-option-placeholder" value="" disabled>{{ __('Number of rows per page') }}</option>
-                                    @foreach($numberOfRowsPerPageOptions as $numberOfRowsPerPageOption)
-                                        <option wire:key="rows-number-per-page-option-{{ $numberOfRowsPerPageOption }}" value="{{ $numberOfRowsPerPageOption }}"{{ $numberOfRowsPerPageOption === $numberOfRowsPerPage ? ' selected' : null}}>
-                                            {{ $numberOfRowsPerPageOption }}
-                                        </option>
-                                    @endforeach
-                                </select>
-                            </div>
-                        </div>
-                    @endif
-                    {{-- Head action --}}
-                    @if($headActionArray)
-                        <div class="d-flex align-items-center">
-                            {{ Okipa\LaravelTable\Abstracts\AbstractHeadAction::make($headActionArray)->render() }}
+                    @if($numberOfRowsPerPageChoiceEnabled || $headActionArray)
+                        <div class="okipa-table__actions">
+                            @if($numberOfRowsPerPageChoiceEnabled)
+                                <label wire:ignore class="okipa-table__rows">
+                                    <span>{{ __('Number of rows per page') }}</span>
+                                    <select wire:change="changeNumberOfRowsPerPage($event.target.value)"
+                                            class="custom-select" {!! (new \Illuminate\View\ComponentAttributeBag())->merge([
+                                        ...config('laravel-table.html_select_components_attributes'),
+                                    ])->toHtml() !!}>
+                                        @foreach($numberOfRowsPerPageOptions as $numberOfRowsPerPageOption)
+                                            <option wire:key="rows-number-per-page-option-{{ $numberOfRowsPerPageOption }}"
+                                                    value="{{ $numberOfRowsPerPageOption }}" @if($numberOfRowsPerPageOption === $numberOfRowsPerPage) selected @endif>
+                                                {{ $numberOfRowsPerPageOption }}
+                                            </option>
+                                        @endforeach
+                                    </select>
+                                </label>
+                            @endif
+                            @if($headActionArray)
+                                <div>{{ Okipa\LaravelTable\Abstracts\AbstractHeadAction::make($headActionArray)->render() }}</div>
+                            @endif
                         </div>
                     @endif
                 </div>
-            </div>
+            @endif
             <div class="table-responsive okipa-table__scroll">
                 <table class="table table-borderless mb-0">
                     <thead>
@@ -159,29 +133,23 @@ THE SOFTWARE.
                             @endif
                             {{-- Sorting/Column titles --}}
                             @foreach($columns as $column)
-                                <th wire:key="column-{{ Str::of($column->getAttribute())->snake('-')->slug() }}" class="align-middle" scope="col">
-                                    @if($column->isSortable($orderColumn))
-                                        @if($sortBy === $column->getAttribute())
-                                            <a wire:click.prevent="sortBy('{{ $column->getAttribute() }}')"
-                                               class="d-flex align-items-center"
-                                               href=""
-                                               title="{{ $sortDir === 'asc' ? __('Sort descending') : __('Sort ascending') }}"
-                                               data-toggle="tooltip">
-                                                {!! $sortDir === 'asc'
-                                                    ? config('laravel-table.icon.sort_desc')
-                                                    : config('laravel-table.icon.sort_asc') !!}
-                                                <span class="ml-2">{{ $column->getTitle() }}</span>
-                                            </a>
-                                        @else
-                                            <a wire:click.prevent="sortBy('{{ $column->getAttribute() }}')"
-                                               class="d-flex align-items-center"
-                                               href=""
-                                               title="{{ __('Sort ascending') }}"
-                                               data-toggle="tooltip">
-                                                {!! config('laravel-table.icon.sort') !!}
-                                                <span class="ml-2">{{ $column->getTitle() }}</span>
-                                            </a>
-                                        @endif
+                                @php
+                                    $isSortable = $column->isSortable($orderColumn);
+                                    $isSorted = $isSortable && $sortBy === $column->getAttribute();
+                                    $isAscending = $sortDir === 'asc';
+                                @endphp
+                                <th wire:key="column-{{ Str::of($column->getAttribute())->snake('-')->slug() }}"
+                                    class="align-middle" scope="col"
+                                    @if($isSorted) aria-sort="{{ $isAscending ? 'ascending' : 'descending' }}" @endif>
+                                    @if($isSortable)
+                                        <button type="button" wire:click="sortBy('{{ $column->getAttribute() }}')"
+                                                class="btn btn-link okipa-table__sort"
+                                                title="{{ $isSorted && $isAscending ? __('Sort descending') : __('Sort ascending') }}">
+                                            {{ $column->getTitle() }}
+                                            <span aria-hidden="true">
+                                                {!! config('laravel-table.icon.' . ($isSorted ? ($isAscending ? 'sort_asc' : 'sort_desc') : 'sort')) !!}
+                                            </span>
+                                        </button>
                                     @else
                                         {{ $column->getTitle() }}
                                     @endif
@@ -189,7 +157,7 @@ THE SOFTWARE.
                             @endforeach
                             {{-- Row actions --}}
                             @if($tableRowActionsArray)
-                                <th wire:key="row-actions" class="align-middle text-end" scope="col">
+                                <th wire:key="row-actions" class="align-middle text-right font-weight-bold" scope="col">
                                     {{ __('Actions') }}
                                 </th>
                             @endif
@@ -220,8 +188,8 @@ THE SOFTWARE.
                                 @endforeach
                                 {{-- Row actions --}}
                                 @if($tableRowActionsArray)
-                                    <td class="align-middle text-end">
-                                        <div class="d-flex align-items-center justify-content-end">
+                                    <td class="align-middle text-right">
+                                        <div class="okipa-table__row-actions">
                                             @if($rowActionsArray = Okipa\LaravelTable\Abstracts\AbstractRowAction::retrieve($tableRowActionsArray, $model->getKey()))
                                                 @foreach($rowActionsArray as $rowActionArray)
                                                     {{ Okipa\LaravelTable\Abstracts\AbstractRowAction::make($rowActionArray)->render($model) }}
@@ -233,7 +201,7 @@ THE SOFTWARE.
                             </tr>
                         @empty
                             <tr class="border-bottom">
-                                <th class="fw-normal text-center align-middle p-3" scope="row"{!! $columnsCount > 1 ? ' colspan="' . $columnsCount . '"' : null !!}>
+                                <th class="font-weight-normal text-center align-middle p-3" scope="row"{!! $columnsCount > 1 ? ' colspan="' . $columnsCount . '"' : null !!}>
                                     <span class="text-info">
                                         {!! config('laravel-table.icon.info') !!}
                                     </span>
@@ -247,7 +215,7 @@ THE SOFTWARE.
                             {{-- Results --}}
                             @foreach($results as $result)
                                 <tr wire:key="result-{{ Str::of($result->getTitle())->snake('-')->slug() }}" class="border-bottom">
-                                    <td class="align-middle fw-bold"{!! $columnsCount > 1 ? ' colspan="' . $columnsCount . '"' : null !!}>
+                                    <td class="align-middle font-weight-bold"{!! $columnsCount > 1 ? ' colspan="' . $columnsCount . '"' : null !!}>
                                         <div class="d-flex flex-wrap justify-content-between">
                                             <div class="px-2 py-1">{{ $result->getTitle() }}</div>
                                             <div class="px-2 py-1">{{ $result->getValue() }}</div>
@@ -260,7 +228,7 @@ THE SOFTWARE.
                 </table>
             </div>
             <div class="okipa-table__navigation">
-                <div wire:key="navigation-status">{!! $navigationStatus !!}</div>
+                <div wire:key="navigation-status" role="status">{!! $navigationStatus !!}</div>
                 <div class="okipa-table__pages">{!! $rows->links() !!}</div>
             </div>
         </div>
