@@ -9,6 +9,13 @@ final class DeploymentTagTest extends TestCase
 {
     private ?string $privateRoot = null;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        config(['deployment-status.display_source' => 'confirmed', 'deployment-status.manual_tag' => null]);
+    }
+
     protected function tearDown(): void
     {
         if ($this->privateRoot !== null) {
@@ -48,6 +55,50 @@ final class DeploymentTagTest extends TestCase
         $this->writeFixtureFile('control/previous-manifest.json', 'tampered');
         $this->get(route('site.home'))->assertOk()->assertDontSee('data-deploy-tag=', false);
         $this->get(route('app.login'))->assertOk()->assertDontSee('data-deploy-tag=', false);
+        $this->assertStringNotContainsString('data-deploy-tag=', view('layout.partials.copyright')->render());
+    }
+
+    public function testManualTagIsVisibleInAllThreeLocationsWithoutAConfirmedReceipt(): void
+    {
+        config([
+            'deployment-status.private_root' => null,
+            'deployment-status.display_source' => 'manual',
+            'deployment-status.manual_tag' => 'beta.4.2.1',
+        ]);
+
+        $label = 'data-deploy-tag="beta.4.2.1"';
+        $this->get(route('site.home'))->assertOk()->assertSee($label, false);
+        $this->get(route('app.login'))->assertOk()->assertSee($label, false);
+        $this->assertStringContainsString($label, view('layout.partials.copyright')->render());
+        $this->assertNull(\App\Support\DeploymentStatus::publishedTag(null, base_path()));
+    }
+
+    public function testConfirmedModeDoesNotFallBackToAStaleManualTag(): void
+    {
+        config([
+            'deployment-status.private_root' => null,
+            'deployment-status.manual_tag' => 'beta.4.2.1',
+        ]);
+
+        $this->assertStringNotContainsString('data-deploy-tag=', view('layout.partials.copyright')->render());
+
+        $this->confirmedRelease();
+        $this->assertStringContainsString('data-deploy-tag="v1.2.3"', view('layout.partials.copyright')->render());
+    }
+
+    public function testInvalidManualTagOrUnknownSourceIsNotDisplayed(): void
+    {
+        config(['deployment-status.display_source' => 'manual']);
+
+        foreach ([null, '', '<script>', 'bad..tag', 'bad.lock', str_repeat('a', 81), "bad\n"] as $tag) {
+            config(['deployment-status.manual_tag' => $tag]);
+            $this->assertStringNotContainsString('data-deploy-tag=', view('layout.partials.copyright')->render());
+        }
+
+        config([
+            'deployment-status.display_source' => 'unexpected',
+            'deployment-status.manual_tag' => 'beta.4.2.1',
+        ]);
         $this->assertStringNotContainsString('data-deploy-tag=', view('layout.partials.copyright')->render());
     }
 
